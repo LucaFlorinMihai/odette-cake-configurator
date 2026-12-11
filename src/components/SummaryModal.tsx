@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Mail, X } from 'lucide-react'
+import { Mail, Printer, X } from 'lucide-react'
 import {
   FLAVOR_OPTIONS,
   FROSTING_COLOR_OPTIONS,
@@ -33,7 +33,7 @@ function buildRows(config: CakeConfig): { label: string; value: string }[] {
     { label: 'Formă', value: shape?.label ?? '' },
     { label: 'Dimensiune', value: `${size.label} — Ø ${size.diameterCm} cm · ${size.servings} (${size.weight})` },
     { label: 'Niveluri', value: config.tiers === 1 ? '1 Nivel' : `${config.tiers} Niveluri` },
-    { label: 'Aromă', value: flavor?.label ?? '' },
+    { label: 'Interior (blat & cremă)', value: flavor?.label ?? '' },
     { label: 'Stil îmbrăcare', value: style?.label ?? '' },
     {
       label: 'Culoare cremă',
@@ -85,6 +85,7 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
 
   return (
     <div
+      id="summary-print"
       className="fixed inset-0 z-50 flex items-end justify-center bg-ink/55 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
@@ -141,17 +142,25 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
           </div>
         </div>
 
-        <footer className="flex flex-col-reverse gap-3 border-t border-line bg-white px-6 py-4 sm:flex-row sm:justify-end">
+        <footer className="flex flex-col-reverse gap-3 border-t border-line bg-white px-6 py-4 sm:flex-row sm:flex-wrap sm:justify-end print:hidden">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex items-center justify-center gap-2 rounded-full border border-line bg-white px-6 py-3 text-sm font-semibold text-ink transition-colors hover:border-royal hover:text-royal focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2 print:hidden"
+          >
+            <Printer size={16} />
+            Printează
+          </button>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-line bg-white px-6 py-3 text-sm font-semibold text-ink transition-colors hover:border-royal hover:text-royal focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
+            className="whitespace-nowrap rounded-full border border-line bg-white px-6 py-3 text-sm font-semibold text-ink transition-colors hover:border-royal hover:text-royal focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
           >
             Modifică tortul
           </button>
           <a
             href={mailHref}
-            className="flex items-center justify-center gap-2 rounded-full bg-royal px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-royal-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
+            className="flex items-center justify-center gap-2 whitespace-nowrap rounded-full bg-royal px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-royal-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
           >
             <Mail size={16} />
             Solicită ofertă pe e-mail

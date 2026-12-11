@@ -6,7 +6,7 @@ const QUICK_LINKS = ['Acasă', 'Meniu', 'Configurator Tort', 'Ofertă evenimente
 export default function Footer() {
   return (
     <footer className="mt-16 w-full bg-royal text-white">
-      <div className="mx-auto grid max-w-[1320px] gap-10 px-4 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-4">
+      <div className="mx-auto grid max-w-[1360px] gap-10 px-4 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-4">
         <div>
           <OdetteLogo />
           <p className="mt-4 max-w-xs text-sm leading-relaxed text-white/75">
@@ -63,7 +63,7 @@ export default function Footer() {
       </div>
 
       <div className="border-t border-white/15">
-        <div className="mx-auto max-w-[1320px] px-4 py-4 text-xs text-white/60 sm:px-6">
+        <div className="mx-auto max-w-[1360px] px-4 py-4 text-xs text-white/60 sm:px-6">
           © {new Date().getFullYear()} Odette Confiserie. Toate drepturile rezervate.
         </div>
       </div>

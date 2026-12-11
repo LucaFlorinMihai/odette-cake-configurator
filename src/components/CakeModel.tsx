@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import {
+  CUT_FACING_ANGLE,
+  CUT_WEDGES,
   DRIP_CAP,
   FROSTING_COLOR_OPTIONS,
   STAND_TOP,
@@ -9,6 +11,7 @@ import {
   getFlavorOption,
   type CakeConfig,
   type CakeShape,
+  type CutWedge,
   type FlavorOption,
   type FrostingStyle,
   type TierDims,
@@ -118,21 +121,135 @@ function pointInPolygon(x: number, z: number, poly: { x: number; z: number }[]):
   return inside
 }
 
-/** Geometrie de strat cu baza la y = 0 și vârful la y = height. */
-function createSlabGeometry(shape: CakeShape, r: number, height: number, bevel: number): THREE.BufferGeometry {
-  if (shape === 'round' && bevel === 0) {
-    const g = new THREE.CylinderGeometry(r, r, height, 96, 1)
-    g.translate(0, height / 2, 0)
-    return g
+// ---------------------------------------------------------------------------
+// Secțiune: contururi 2D solide (watertight) cu pana lipsă
+// ---------------------------------------------------------------------------
+
+const TAU = Math.PI * 2
+
+interface V2 {
+  x: number
+  y: number
+}
+
+function wrapPi(a: number): number {
+  let r = (a + Math.PI) % TAU
+  if (r < 0) r += TAU
+  return r - Math.PI
+}
+
+/** true dacă punctul (x, z) din spațiul local al tortului cade în pana lipsă (cu o marjă). */
+function inCut(x: number, z: number, cut: CutWedge | null, margin = 0): boolean {
+  if (!cut) return false
+  const ang = Math.atan2(-z, x) // spațiul Shape: y = -z
+  return Math.abs(wrapPi(ang - cut.center)) < cut.width / 2 + margin
+}
+
+function densePoints(shape: CakeShape, r: number, count = 288): V2[] {
+  const pts = makeOutlineShape(shape, r).getSpacedPoints(count)
+  pts.pop()
+  return pts.map((p) => ({ x: p.x, y: p.y }))
+}
+
+/** Primul punct în care raza din origine (unghi `ang`) iese din contur. */
+function rayHit(poly: V2[], ang: number): V2 {
+  const dx = Math.cos(ang)
+  const dy = Math.sin(ang)
+  let best = Infinity
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    const ex = b.x - a.x
+    const ey = b.y - a.y
+    const den = dx * ey - dy * ex
+    if (Math.abs(den) < 1e-9) continue
+    const t = (a.x * ey - a.y * ex) / den
+    const u = (a.x * dy - a.y * dx) / den
+    if (t > 1e-6 && u >= -1e-9 && u <= 1 + 1e-9 && t < best) best = t
   }
-  const outline = makeOutlineShape(shape, r - bevel)
+  return { x: dx * best, y: dy * best }
+}
+
+/** Punctele conturului care rămân (în afara penei), în ordine crescătoare a unghiului, începând de la muchia th2. */
+function keptArc(poly: V2[], cut: CutWedge): V2[] {
+  const th2 = cut.center + cut.width / 2
+  const span = TAU - cut.width
+  return poly
+    .map((p) => {
+      let rel = (Math.atan2(p.y, p.x) - th2) % TAU
+      if (rel < 0) rel += TAU
+      return { p, rel }
+    })
+    .filter((i) => i.rel > 1e-4 && i.rel < span - 1e-4)
+    .sort((a, b) => a.rel - b.rel)
+    .map((i) => i.p)
+}
+
+/** Contur solid cu pana lipsă: capetele penei se unesc în (0, 0) → secțiune 100% plină. */
+function wedgeShape(shape: CakeShape, r: number, cut: CutWedge): THREE.Shape {
+  const th1 = cut.center - cut.width / 2
+  const th2 = cut.center + cut.width / 2
+  const s = new THREE.Shape()
+  if (shape === 'round') {
+    s.moveTo(0, 0)
+    s.absarc(0, 0, r, th2, th1 + TAU, false)
+    s.lineTo(0, 0)
+    return s
+  }
+  const poly = densePoints(shape, r)
+  const h2 = rayHit(poly, th2)
+  const h1 = rayHit(poly, th1)
+  s.moveTo(0, 0)
+  s.lineTo(h2.x, h2.y)
+  for (const p of keptArc(poly, cut)) s.lineTo(p.x, p.y)
+  s.lineTo(h1.x, h1.y)
+  s.lineTo(0, 0)
+  return s
+}
+
+/** Coajă de cremă în formă de „C": ocolește secțiunea, iar fețele tăiate rămân solide. */
+function ringShape(shape: CakeShape, ro: number, ri: number, cut: CutWedge): THREE.Shape {
+  const th1 = cut.center - cut.width / 2
+  const th2 = cut.center + cut.width / 2
+  const outer = densePoints(shape, ro)
+  const inner = densePoints(shape, ri)
+  const s = new THREE.Shape()
+  const o2 = rayHit(outer, th2)
+  s.moveTo(o2.x, o2.y)
+  for (const p of keptArc(outer, cut)) s.lineTo(p.x, p.y)
+  const o1 = rayHit(outer, th1)
+  s.lineTo(o1.x, o1.y)
+  const i1 = rayHit(inner, th1)
+  s.lineTo(i1.x, i1.y)
+  for (const p of keptArc(inner, cut).reverse()) s.lineTo(p.x, p.y)
+  const i2 = rayHit(inner, th2)
+  s.lineTo(i2.x, i2.y)
+  s.closePath()
+  return s
+}
+
+/** Geometrie de strat cu baza la y = 0 și vârful la y = height (ExtrudeGeometry, margini rotunjite). */
+function createSlabGeometry(
+  shape: CakeShape,
+  r: number,
+  height: number,
+  bevel: number,
+  cut: CutWedge | null,
+  innerRadius: number | null,
+): THREE.BufferGeometry {
+  const ro = r - bevel
+  let outline: THREE.Shape
+  if (innerRadius !== null && cut) outline = ringShape(shape, ro, innerRadius + bevel, cut)
+  else if (cut) outline = wedgeShape(shape, ro, cut)
+  else outline = makeOutlineShape(shape, ro)
+
   const extruded = new THREE.ExtrudeGeometry(outline, {
-    depth: height - 2 * bevel,
+    depth: Math.max(height - 2 * bevel, 0.001),
     bevelEnabled: bevel > 0,
     bevelThickness: bevel,
     bevelSize: bevel,
-    bevelSegments: 5,
-    curveSegments: 72,
+    bevelSegments: 3,
+    curveSegments: 96,
     steps: 1,
   })
   extruded.rotateX(-Math.PI / 2)
@@ -155,12 +272,27 @@ interface SlabProps {
   roughness?: number
   clearcoat?: number
   bevel?: number
+  /** Pana lipsă (null = strat întreg) */
+  cut?: CutWedge | null
+  /** Dacă e setat împreună cu `cut`, se generează o coajă în formă de „C" */
+  innerRadius?: number | null
 }
 
-function Slab({ shape, radius, height, y = 0, color, roughness = 0.7, clearcoat = 0, bevel = 0 }: SlabProps) {
+function Slab({
+  shape,
+  radius,
+  height,
+  y = 0,
+  color,
+  roughness = 0.7,
+  clearcoat = 0,
+  bevel = 0.015,
+  cut = null,
+  innerRadius = null,
+}: SlabProps) {
   const geometry = useMemo(
-    () => createSlabGeometry(shape, radius, height, bevel),
-    [shape, radius, height, bevel],
+    () => createSlabGeometry(shape, radius, height, bevel, cut, innerRadius),
+    [shape, radius, height, bevel, cut, innerRadius],
   )
   useEffect(() => () => geometry.dispose(), [geometry])
 
@@ -345,20 +477,24 @@ function CakeStand({ plateRadius }: { plateRadius: number }) {
 // Rozete de cremă (stil „Cu aveline / Texturat")
 // ---------------------------------------------------------------------------
 
+/** Marjă (radiani) față de muchiile penei lipsă în care nu se plasează decorațiuni */
+const DECOR_MARGIN = 0.1
+
 interface RosettesProps {
   shape: CakeShape
   radius: number
   y: number
   color: string
+  cut: CutWedge | null
 }
 
-function Rosettes({ shape, radius, y, color }: RosettesProps) {
+function Rosettes({ shape, radius, y, color, cut }: RosettesProps) {
   const material = useMemo(() => new THREE.MeshStandardMaterial({ color, roughness: 0.5 }), [color])
   useEffect(() => () => material.dispose(), [material])
 
   const { bases, rings, tips } = useMemo(() => {
     const count = Math.max(10, Math.round(outlineLength(shape, radius) / 0.19))
-    const pts = outlinePoints(shape, radius, count)
+    const pts = outlinePoints(shape, radius, count).filter((p) => !inCut(p.x, p.z, cut, DECOR_MARGIN))
     const b: THREE.Matrix4[] = []
     const r: THREE.Matrix4[] = []
     const t: THREE.Matrix4[] = []
@@ -370,7 +506,7 @@ function Rosettes({ shape, radius, y, color }: RosettesProps) {
       t.push(compose(x, y + 0.115, z, 0, 1, 1.1, 1))
     }
     return { bases: b, rings: r, tips: t }
-  }, [shape, radius, y])
+  }, [shape, radius, y, cut])
 
   return (
     <>
@@ -391,9 +527,10 @@ interface DripProps {
   height: number
   topY: number
   seed: number
+  cut: CutWedge | null
 }
 
-function ChocolateDrip({ shape, radius, height, topY, seed }: DripProps) {
+function ChocolateDrip({ shape, radius, height, topY, seed, cut }: DripProps) {
   const { bodies, bulbs } = useMemo(() => {
     const rand = mulberry32(seed)
     const count = Math.max(14, Math.round(outlineLength(shape, radius) / 0.105))
@@ -404,17 +541,28 @@ function ChocolateDrip({ shape, radius, height, topY, seed }: DripProps) {
     for (const p of pts) {
       const len = 0.1 + Math.pow(rand(), 1.6) * (maxLen - 0.1)
       const w = 0.85 + rand() * 0.35
+      if (inCut(p.x, p.z, cut, DECOR_MARGIN)) continue
       const yaw = Math.atan2(p.nx, p.nz)
       const top = topY + 0.02
       b.push(compose(p.x, top - len / 2, p.z, yaw, w, len, 0.55))
       u.push(compose(p.x, top - len, p.z, yaw, w, 1, 0.55))
     }
     return { bodies: b, bulbs: u }
-  }, [shape, radius, height, topY, seed])
+  }, [shape, radius, height, topY, seed, cut])
 
   return (
     <>
-      <Slab shape={shape} radius={radius + 0.018} height={DRIP_CAP} y={topY} color="#2A140B" roughness={0.38} clearcoat={0.4} bevel={0.016} />
+      <Slab
+        shape={shape}
+        radius={radius + 0.018}
+        height={DRIP_CAP}
+        y={topY}
+        color="#2A140B"
+        roughness={0.38}
+        clearcoat={0.4}
+        bevel={0.016}
+        cut={cut}
+      />
       <Instanced geometry={DRIP_BODY_GEO} material={DRIP_MATERIAL} matrices={bodies} />
       <Instanced geometry={DRIP_BULB_GEO} material={DRIP_MATERIAL} matrices={bulbs} />
     </>
@@ -432,9 +580,10 @@ interface SprinklesProps {
   inset: number
   y: number
   seed: number
+  cut: CutWedge | null
 }
 
-function Sprinkles({ shape, radius, innerExclusion, inset, y, seed }: SprinklesProps) {
+function Sprinkles({ shape, radius, innerExclusion, inset, y, seed, cut }: SprinklesProps) {
   const { matrices, colors } = useMemo(() => {
     const rand = mulberry32(seed)
     const poly = outlinePoints(shape, Math.max(radius - inset, 0.1), 90)
@@ -449,11 +598,12 @@ function Sprinkles({ shape, radius, innerExclusion, inset, y, seed }: SprinklesP
       const z = (rand() * 2 - 1) * radius
       if (!pointInPolygon(x, z, poly)) continue
       if (Math.hypot(x, z) < innerExclusion) continue
+      if (inCut(x, z, cut, DECOR_MARGIN)) continue
       m.push(composeEuler(x, y + 0.012, z, 0, rand() * Math.PI, 0))
       c.push(SPRINKLE_PALETTE[Math.floor(rand() * SPRINKLE_PALETTE.length)])
     }
     return { matrices: m, colors: c }
-  }, [shape, radius, innerExclusion, inset, y, seed])
+  }, [shape, radius, innerExclusion, inset, y, seed, cut])
 
   return <Instanced geometry={SPRINKLE_GEO} material={SPRINKLE_MATERIAL} matrices={matrices} colors={colors} />
 }
@@ -480,9 +630,12 @@ function cherryLayout(shape: CakeShape, r: number): [number, number][] {
   return out
 }
 
-function Cherries({ shape, radius, y }: { shape: CakeShape; radius: number; y: number }) {
+function Cherries({ shape, radius, y, cut }: { shape: CakeShape; radius: number; y: number; cut: CutWedge | null }) {
   const cherryR = Math.min(0.1, Math.max(0.06, (0.1 * radius) / 0.9))
-  const positions = useMemo(() => cherryLayout(shape, radius), [shape, radius])
+  const positions = useMemo(
+    () => cherryLayout(shape, radius).filter(([x, z]) => !(cut && (Math.hypot(x, z) < 0.05 || inCut(x, z, cut, DECOR_MARGIN + 0.1)))),
+    [shape, radius, cut],
+  )
   const stemGeo = useMemo(() => {
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.85, 0),
@@ -505,7 +658,7 @@ function Cherries({ shape, radius, y }: { shape: CakeShape; radius: number; y: n
   )
 }
 
-function ChocolateShards({ radius, y, seed }: { radius: number; y: number; seed: number }) {
+function ChocolateShards({ radius, y, seed, cut }: { radius: number; y: number; seed: number; cut: CutWedge | null }) {
   const shards = useMemo(() => {
     const rand = mulberry32(seed)
     const scale = Math.min(1, Math.max(0.55, radius / 0.9))
@@ -526,8 +679,9 @@ function ChocolateShards({ radius, y, seed }: { radius: number; y: number; seed:
       })
     }
     items.push({ x: 0, z: 0, angle: 0.4, w: 0.2 * scale, h: 0.62 * scale, tilt: 0.08, spin: 0.2, milk: false })
-    return items
-  }, [radius, seed])
+    // Bucățile din apropierea penei lipsă nu se plasează (ar atârna în aer)
+    return cut ? items.filter((it) => Math.hypot(it.x, it.z) > 0.05 && !inCut(it.x, it.z, cut, DECOR_MARGIN + 0.25)) : items
+  }, [radius, seed, cut])
 
   return (
     <>
@@ -564,20 +718,26 @@ interface TierProps {
   /** Raza nivelului superior (0 dacă nu există) */
   upperRadius: number
   toppings: CakeConfig['toppings']
+  /** Pana lipsă (null = tort întreg) */
+  cut: CutWedge | null
 }
 
-const SKIN = 0.04
+/** Grosimea cojii de cremă de pe pereți */
+const SKIN = 0.05
+/** Grosimea capacului de cremă de pe fața superioară */
+const CAP = 0.05
+const BEVEL = 0.015
 
-function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRadius, toppings }: TierProps) {
+function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRadius, toppings, cut }: TierProps) {
   const { radius: r, height: H, y, index } = dims
   const frosted = style !== 'naked'
-  const skin = frosted ? SKIN : 0
-  const topY = H + (frosted ? 0 : 0)
+  const topY = H
 
-  // Straturi pentru modul Naked: 3 blaturi + 2 straturi de cremă
+  // Straturi interioare: 3 blaturi + 2 straturi de cremă (alternate)
   const layers = useMemo(() => {
-    const spongeH = 0.24 * H
-    const creamH = 0.14 * H
+    const total = frosted ? H - CAP * 0.5 : H
+    const spongeH = 0.24 * total
+    const creamH = 0.14 * total
     const out: { kind: 'sponge' | 'cream'; y: number; h: number }[] = []
     let cursor = 0
     for (let i = 0; i < 5; i++) {
@@ -587,55 +747,85 @@ function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRa
       cursor += h
     }
     return out
-  }, [H])
+  }, [H, frosted])
 
   const seed = 1000 + index * 97
+  const showLayers = !frosted || cut !== null
+  const coreRadius = frosted ? r - SKIN : r
 
   return (
     <group position={[0, y, 0]}>
-      {frosted ? (
-        <Slab shape={shape} radius={r + skin} height={H} color={frostingHex} roughness={0.55} bevel={0.035} />
-      ) : (
+      {showLayers &&
         layers.map((l, i) => (
           <Slab
             key={i}
             shape={shape}
-            radius={l.kind === 'sponge' ? r : r + 0.018}
+            radius={!frosted && l.kind === 'cream' ? coreRadius + 0.018 : coreRadius}
             height={l.h}
             y={l.y}
             color={l.kind === 'sponge' ? flavor.sponge : flavor.filling}
             roughness={l.kind === 'sponge' ? 0.92 : 0.45}
+            bevel={BEVEL}
+            cut={cut}
           />
-        ))
+        ))}
+
+      {frosted && cut && (
+        <>
+          {/* Coajă de cremă în formă de „C" + capac: fețele tăiate rămân solide */}
+          <Slab
+            shape={shape}
+            radius={r}
+            height={H - CAP * 0.5}
+            color={frostingHex}
+            roughness={0.55}
+            bevel={BEVEL}
+            cut={cut}
+            innerRadius={coreRadius}
+          />
+          <Slab
+            shape={shape}
+            radius={r - 0.003}
+            height={CAP}
+            y={H - CAP}
+            color={frostingHex}
+            roughness={0.55}
+            bevel={BEVEL}
+            cut={cut}
+          />
+        </>
+      )}
+
+      {frosted && !cut && (
+        <Slab shape={shape} radius={r} height={H} color={frostingHex} roughness={0.55} bevel={0.035} />
       )}
 
       {style === 'textured' && (
         <>
-          <Rosettes shape={shape} radius={r + skin} y={H} color={frostingHex} />
-          <Rosettes shape={shape} radius={r + skin} y={0.0} color={frostingHex} />
+          <Rosettes shape={shape} radius={r} y={H} color={frostingHex} cut={cut} />
+          <Rosettes shape={shape} radius={r} y={0.0} color={frostingHex} cut={cut} />
         </>
       )}
 
-      {hasDrip && (
-        <ChocolateDrip shape={shape} radius={r + skin} height={H} topY={topY} seed={seed} />
-      )}
+      {hasDrip && <ChocolateDrip shape={shape} radius={r} height={H} topY={topY} seed={seed} cut={cut} />}
 
       {toppings.includes('sprinkles') && (
         <Sprinkles
           shape={shape}
           radius={r}
-          innerExclusion={isTop ? 0 : upperRadius + skin + 0.1}
+          innerExclusion={isTop ? 0 : upperRadius + 0.1}
           inset={style === 'textured' ? 0.26 : 0.12}
           y={topY + (hasDrip ? DRIP_CAP : 0)}
           seed={seed + 7}
+          cut={cut}
         />
       )}
 
       {isTop && toppings.includes('cherries') && (
-        <Cherries shape={shape} radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} />
+        <Cherries shape={shape} radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} cut={cut} />
       )}
       {isTop && toppings.includes('chocolateShards') && (
-        <ChocolateShards radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} seed={seed + 13} />
+        <ChocolateShards radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} seed={seed + 13} cut={cut} />
       )}
     </group>
   )
@@ -654,11 +844,14 @@ export default function CakeModel({ config }: { config: CakeConfig }) {
   const flavor = getFlavorOption(config.flavor)
   const frostingHex = (FROSTING_COLOR_OPTIONS.find((c) => c.id === config.frostingColor) ?? FROSTING_COLOR_OPTIONS[0]).hex
   const hasDrip = config.toppings.includes('drip')
+  const cut = config.showCutaway ? CUT_WEDGES[config.shape] : null
+  // Rotește tortul astfel încât felia lipsă să se deschidă spre cameră
+  const yaw = cut ? -cut.center - CUT_FACING_ANGLE : 0
 
   return (
     <group>
       <CakeStand plateRadius={metrics.plateRadius} />
-      <group position={[0, STAND_TOP, 0]}>
+      <group position={[0, STAND_TOP, 0]} rotation={[0, yaw, 0]}>
         {metrics.tiers.map((t, i) => (
           <Tier
             key={t.index}
@@ -671,6 +864,7 @@ export default function CakeModel({ config }: { config: CakeConfig }) {
             isTop={i === metrics.tiers.length - 1}
             upperRadius={metrics.tiers[i + 1]?.radius ?? 0}
             toppings={config.toppings}
+            cut={cut}
           />
         ))}
       </group>

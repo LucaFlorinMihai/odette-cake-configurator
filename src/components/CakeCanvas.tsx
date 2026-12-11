@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei'
 import type { OrbitControls as OrbitControlsImpl } from 'three/examples/jsm/controls/OrbitControls.js'
 import * as THREE from 'three'
-import { Move3d, RotateCcw } from 'lucide-react'
+import { Move3d, RotateCcw, Scissors } from 'lucide-react'
 import CakeModel from './CakeModel'
 import { STAND_TOP, getCakeMetrics, type CakeConfig } from '../types/cake'
 
@@ -67,11 +67,26 @@ function CameraRig({ goal, nonce }: { goal: CameraGoal; nonce: number }) {
 
   useEffect(() => {
     if (!controls) return
+    let timer: ReturnType<typeof setTimeout> | undefined
     const stop = () => {
       active.current = false
+      controls.autoRotate = false
+      if (timer) clearTimeout(timer)
+    }
+    // După 4 secunde de inactivitate, rotația lentă reîncepe
+    const resume = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        controls.autoRotate = true
+      }, 4000)
     }
     controls.addEventListener('start', stop)
-    return () => controls.removeEventListener('start', stop)
+    controls.addEventListener('end', resume)
+    return () => {
+      if (timer) clearTimeout(timer)
+      controls.removeEventListener('start', stop)
+      controls.removeEventListener('end', resume)
+    }
   }, [controls])
 
   useFrame((_, delta) => {
@@ -134,7 +149,12 @@ function ProceduralEnvironment() {
 // Componenta principală
 // ---------------------------------------------------------------------------
 
-export default function CakeCanvas({ config }: { config: CakeConfig }) {
+interface CakeCanvasProps {
+  config: CakeConfig
+  onChange: (patch: Partial<CakeConfig>) => void
+}
+
+export default function CakeCanvas({ config, onChange }: CakeCanvasProps) {
   const [mode, setMode] = useState<ViewMode>('overview')
   const [nonce, setNonce] = useState(0)
 
@@ -157,10 +177,15 @@ export default function CakeCanvas({ config }: { config: CakeConfig }) {
   }, [])
 
   const pillBase =
-    'rounded-full px-4 py-2 text-xs font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2'
+    'rounded-full border px-4 py-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2'
+  const pillOff = 'border-line bg-white text-ink hover:border-royal hover:text-royal'
+  const pillOn = 'border-royal bg-royal text-white hover:bg-royal-dark'
 
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-2xl bg-studio">
+    <div
+      className="relative h-full w-full overflow-hidden rounded-[20px]"
+      style={{ background: 'radial-gradient(ellipse at 50% 38%, #FFFFFF 0%, #F4F6F9 55%, #E6EAF1 100%)' }}
+    >
       <Canvas
         shadows="percentage"
         dpr={[1, 2]}
@@ -191,43 +216,57 @@ export default function CakeCanvas({ config }: { config: CakeConfig }) {
           maxDistance={14}
           minPolarAngle={0.12}
           maxPolarAngle={Math.PI / 2 - 0.04}
+          autoRotate
+          autoRotateSpeed={0.9}
         />
         <CameraRig goal={goal} nonce={nonce} />
       </Canvas>
 
-      {/* Controale suprapuse */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-center justify-between gap-2 p-4">
-        <button
-          type="button"
-          onClick={() => select('overview')}
-          className={`pointer-events-auto ${pillBase} flex items-center gap-2 border border-line bg-white text-royal hover:border-royal`}
-        >
-          <RotateCcw size={14} />
-          Resetare
-        </button>
-        <div className="pointer-events-auto flex gap-2">
+      {/* Indiciu */}
+      <div className="pointer-events-none absolute left-4 top-4 hidden items-center gap-2 text-[11px] font-medium text-slate2 sm:flex">
+        <Move3d size={14} />
+        Trage pentru a roti · Derulează pentru zoom
+      </div>
+
+      {/* Controale suprapuse (jos) */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-wrap items-center justify-center gap-2 p-3 sm:p-4">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-full border border-line bg-white/80 p-1.5 shadow-lg backdrop-blur-md">
           <button
             type="button"
             onClick={() => select('overview')}
             aria-pressed={mode === 'overview'}
-            className={`${pillBase} bg-royal text-white hover:bg-royal-dark ${mode === 'overview' ? 'ring-2 ring-royal/30 ring-offset-2' : ''}`}
+            className={`${pillBase} ${mode === 'overview' ? pillOn : pillOff}`}
           >
-            Vedere generală
+            Vedere 3D
           </button>
           <button
             type="button"
             onClick={() => select('top')}
             aria-pressed={mode === 'top'}
-            className={`${pillBase} bg-royal text-white hover:bg-royal-dark ${mode === 'top' ? 'ring-2 ring-royal/30 ring-offset-2' : ''}`}
+            className={`${pillBase} ${mode === 'top' ? pillOn : pillOff}`}
           >
             Vedere de sus
           </button>
+          <button
+            type="button"
+            onClick={() => select('overview')}
+            className={`${pillBase} ${pillOff} flex items-center gap-1.5`}
+          >
+            <RotateCcw size={13} />
+            Resetare
+          </button>
+          <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => onChange({ showCutaway: !config.showCutaway })}
+            aria-pressed={config.showCutaway}
+            title={config.showCutaway ? 'Secțiune (felie lipsă) — apasă pentru tort întreg' : 'Tort întreg — apasă pentru secțiune'}
+            className={`${pillBase} flex items-center gap-1.5 ${config.showCutaway ? pillOn : pillOff}`}
+          >
+            <Scissors size={13} />
+            Secțiune interior
+          </button>
         </div>
-      </div>
-
-      <div className="pointer-events-none absolute bottom-3 left-4 flex items-center gap-2 text-[11px] font-medium text-slate2">
-        <Move3d size={14} />
-        Trage pentru a roti · Derulează pentru zoom
       </div>
     </div>
   )

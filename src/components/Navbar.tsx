@@ -51,8 +51,8 @@ export default function Navbar() {
   const [open, setOpen] = useState(false)
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-royal text-white shadow-md">
-      <div className="mx-auto flex h-[72px] max-w-[1320px] items-center justify-between px-4 sm:px-6">
+    <header className="relative z-40 w-full bg-royal text-white shadow-md">
+      <div className="mx-auto flex h-[72px] max-w-[1360px] items-center justify-between px-4 sm:px-6">
         <OdetteLogo />
 
         <nav className="hidden items-center gap-8 lg:flex" aria-label="Navigare principală">
@@ -92,7 +92,7 @@ export default function Navbar() {
 
       {open && (
         <div className="border-t border-white/15 bg-royal lg:hidden">
-          <nav className="mx-auto flex max-w-[1320px] flex-col px-4 py-3 sm:px-6" aria-label="Navigare mobilă">
+          <nav className="mx-auto flex max-w-[1360px] flex-col px-4 py-3 sm:px-6" aria-label="Navigare mobilă">
             {LINKS.map((l) => (
               <a
                 key={l.label}

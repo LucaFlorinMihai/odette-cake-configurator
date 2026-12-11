@@ -19,6 +19,8 @@ export interface CakeConfig {
   frostingStyle: FrostingStyle
   frostingColor: FrostingColorId
   toppings: ToppingId[]
+  /** true = felie lipsă (secțiune prin interior), false = tort întreg */
+  showCutaway: boolean
 }
 
 export interface Option<T extends string | number> {
@@ -98,41 +100,41 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'vanilla',
     label: 'Vanilie & Fructe de pădure',
-    description: 'Pandișpan auriu de vanilie, cremă de fructe de pădure',
-    sponge: '#E8C675',
-    filling: '#B0446E',
+    description: 'Blat pufos de vanilie & inserție fructe de pădure',
+    sponge: '#F3D59B',
+    filling: '#C83E6B',
     price: 0,
   },
   {
     id: 'chocolate',
     label: 'Ciocolată belgiană',
-    description: 'Blat de cacao intens, ganache bogat de ciocolată',
-    sponge: '#4A2A1A',
+    description: 'Blat umed de cacao & ganache fin',
+    sponge: '#4A2C1D',
     filling: '#2B170E',
     price: 0,
   },
   {
     id: 'redvelvet',
     label: 'Red Velvet',
-    description: 'Blat roșu închis, cremă de brânză albă',
-    sponge: '#A3141E',
-    filling: '#FBF6EE',
+    description: 'Blat catifelat roșu & cremă de brânză',
+    sponge: '#9E1B24',
+    filling: '#FAF6F0',
     price: 0,
   },
   {
     id: 'caramel',
     label: 'Caramel sărat',
-    description: 'Blat și cremă în nuanțe de caramel',
-    sponge: '#C98A44',
-    filling: '#A8631F',
+    description: 'Blat caramelizat & cremă unt cu caramel',
+    sponge: '#C68642',
+    filling: '#E0A96D',
     price: 0,
   },
   {
     id: 'pistachio',
     label: 'Fistic & Zmeură',
-    description: 'Blat verde de fistic, cremă de zmeură',
-    sponge: '#A9C27A',
-    filling: '#D9456B',
+    description: 'Blat cu pastă de fistic & cremă zmeură',
+    sponge: '#93B874',
+    filling: '#D94E73',
     price: 0,
   },
 ]
@@ -141,55 +143,55 @@ export const FROSTING_STYLE_OPTIONS: Option<FrostingStyle>[] = [
   {
     id: 'naked',
     label: 'Naked',
-    description: 'Blaturi la vedere, cu straturi de cremă între ele',
+    description: 'Blaturi și straturi de cremă vizibile la exterior',
     price: 0,
   },
   {
     id: 'smooth',
     label: 'Simplu / Neted',
-    description: 'Acoperit complet cu cremă de unt netedă',
+    description: 'Finisaj neted din cremă de unt',
     price: 0,
   },
   {
     id: 'textured',
     label: 'Cu aveline / Texturat',
-    description: 'Cremă netedă + rozete de cremă la marginile de sus și de jos',
+    description: 'Cremă netedă + aveline 3D poșate pe margini',
     price: 0,
   },
 ]
 
 export const FROSTING_COLOR_OPTIONS: ColorOption[] = [
-  { id: 'butter', label: 'Alb unt', hex: '#FBF3DE', price: 0 },
-  { id: 'pink', label: 'Roz pudrat', hex: '#F3C4CF', price: 0 },
-  { id: 'blue', label: 'Bleu pastel', hex: '#BFD9EE', price: 0 },
-  { id: 'sage', label: 'Verde salvie', hex: '#B5C7A8', price: 0 },
-  { id: 'chocolate', label: 'Ciocolată', hex: '#5A3825', price: 0 },
-  { id: 'lavender', label: 'Lavandă', hex: '#CDBFE6', price: 0 },
+  { id: 'butter', label: 'Alb unt', hex: '#FAF7F2', price: 0 },
+  { id: 'pink', label: 'Roz pudrat', hex: '#F4C2C2', price: 0 },
+  { id: 'blue', label: 'Bleu pastel', hex: '#BCD4E6', price: 0 },
+  { id: 'sage', label: 'Verde salvie', hex: '#B2C9AB', price: 0 },
+  { id: 'chocolate', label: 'Ciocolată', hex: '#5C3A21', price: 0 },
+  { id: 'lavender', label: 'Lavandă', hex: '#D1C4E9', price: 0 },
 ]
 
 export const TOPPING_OPTIONS: Option<ToppingId>[] = [
   {
     id: 'drip',
     label: 'Chocolate Drip',
-    description: 'Ciocolată lucioasă care curge peste marginea fiecărui nivel',
+    description: 'Glazură lucioasă de ciocolată neagră prelinsă pe margini',
     price: 0,
   },
   {
     id: 'sprinkles',
     label: 'Sprinkles',
-    description: 'Mărgele de zahăr colorate și aurii presărate deasupra',
+    description: 'Confetti fine aurii și colorate presărate deasupra',
     price: 0,
   },
   {
     id: 'cherries',
     label: 'Cireșe confiate',
-    description: 'Cireșe lucioase cu codiță, aranjate simetric',
+    description: 'Cireșe roșii lucioase cu codiță dispuse simetric',
     price: 0,
   },
   {
     id: 'chocolateShards',
     label: 'Bucăți / Tablete de ciocolată',
-    description: 'Așchii de ciocolată neagră și cu lapte, așezate vertical',
+    description: 'Fragmente artizanale de ciocolată așezate vertical',
     price: 0,
   },
 ]
@@ -203,13 +205,14 @@ export const DEFAULT_CONFIG: CakeConfig = {
   size: 'medium',
   tiers: 1,
   flavor: 'vanilla',
-  frostingStyle: 'naked',
+  frostingStyle: 'smooth',
   frostingColor: 'butter',
   toppings: [],
+  showCutaway: true,
 }
 
 export const MULTI_TIER_NOTE =
-  'Torturile pe mai multe niveluri sunt disponibile exclusiv pentru forma rotundă.'
+  'Torturile etajate sunt disponibile exclusiv pentru forma rotundă.'
 
 export const NAKED_COLOR_NOTE =
   'Culoarea cremei este disponibilă doar pentru stilurile „Simplu / Neted” și „Cu aveline / Texturat”.'
@@ -267,7 +270,7 @@ export function calculatePrice(config: CakeConfig): PriceBreakdown {
   if (shape) lines.push({ label: `Formă: ${shape.label}`, value: shape.price })
   if (size) lines.push({ label: `Dimensiune: ${size.label}`, value: size.price })
   if (tiers) lines.push({ label: `Niveluri: ${tiers.label}`, value: tiers.price })
-  if (flavor) lines.push({ label: `Aromă: ${flavor.label}`, value: flavor.price })
+  if (flavor) lines.push({ label: `Interior: ${flavor.label}`, value: flavor.price })
   if (style) lines.push({ label: `Stil: ${style.label}`, value: style.price })
   if (color) lines.push({ label: `Culoare cremă: ${color.label}`, value: color.price })
   for (const t of config.toppings) {
@@ -293,8 +296,8 @@ export function formatAddOn(value: number): string {
 
 /** Înălțimea platoului suportului de tort (unități 3D) */
 export const STAND_TOP = 0.705
-/** Fiecare nivel superior are raza egală cu 72% din cea a nivelului de dedesubt */
-export const TIER_RADIUS_FACTOR = 0.72
+/** Raza fiecărui nivel, ca proporție din raza nivelului de jos (1.0 / 0.76 / 0.55) */
+export const TIER_RADIUS_SCALES = [1, 0.76, 0.55] as const
 /** Fiecare nivel superior este cu 10% mai scund decât cel de dedesubt */
 export const TIER_HEIGHT_FACTOR = 0.9
 /** Grosimea stratului de ciocolată (drip) de pe fața superioară a unui nivel */
@@ -322,10 +325,35 @@ export function getCakeMetrics(config: CakeConfig): CakeMetrics {
   const tiers: TierDims[] = []
   let y = 0
   for (let i = 0; i < config.tiers; i++) {
-    const radius = baseRadius * Math.pow(TIER_RADIUS_FACTOR, i)
+    const radius = baseRadius * TIER_RADIUS_SCALES[i]
     const height = Math.pow(TIER_HEIGHT_FACTOR, i)
     tiers.push({ index: i, radius, height, y })
     y += height + (hasDrip ? DRIP_CAP : 0)
   }
   return { tiers, cakeHeight: y, baseRadius, plateRadius: baseRadius + 0.5 }
 }
+
+// ---------------------------------------------------------------------------
+// Secțiune (felia lipsă) — definită în spațiul 2D al formei (planul XY al Shape-ului)
+// ---------------------------------------------------------------------------
+
+export interface CutWedge {
+  /** Unghiul central al penei lipsă (radiani, în spațiul Shape) */
+  center: number
+  /** Deschiderea penei lipsă (radiani) */
+  width: number
+}
+
+const deg = (d: number) => (d * Math.PI) / 180
+
+export const CUT_WEDGES: Record<CakeShape, CutWedge> = {
+  // Rotund: lipsesc 55°, rămân 305° (~5.32 rad)
+  round: { center: 0, width: deg(55) },
+  // Pătrat: lipsește un cadran de 90°
+  square: { center: Math.PI / 4, width: deg(90) },
+  // Inimă: lipsește o pană laterală de 60°
+  heart: { center: 0, width: deg(60) },
+}
+
+/** Direcția (în planul XZ, atan2(z, x)) spre care se deschide felia lipsă, față de cameră */
+export const CUT_FACING_ANGLE = deg(42)

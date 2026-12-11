@@ -10,3 +10,24 @@ body {
   font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+
+/* Rezumat tort: la printare apare doar fereastra de rezumat */
+@media print {
+  body * { visibility: hidden !important; }
+  #summary-print, #summary-print * { visibility: visible !important; }
+  #summary-print {
+    position: absolute !important;
+    inset: 0 !important;
+    display: block !important;
+    background: #fff !important;
+    padding: 0 !important;
+    backdrop-filter: none !important;
+  }
+  #summary-print [role='dialog'] {
+    max-height: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+  }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
