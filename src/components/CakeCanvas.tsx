@@ -1,0 +1,234 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
+import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei'
+import type { OrbitControls as OrbitControlsImpl } from 'three/examples/jsm/controls/OrbitControls.js'
+import * as THREE from 'three'
+import { Move3d, RotateCcw } from 'lucide-react'
+import CakeModel from './CakeModel'
+import { STAND_TOP, getCakeMetrics, type CakeConfig } from '../types/cake'
+
+type ViewMode = 'overview' | 'top'
+
+interface CameraGoal {
+  position: THREE.Vector3
+  target: THREE.Vector3
+}
+
+const FOV = 38
+
+function computeGoal(config: CakeConfig, mode: ViewMode): CameraGoal {
+  // Fără toppinguri, ca să nu se reîncadreze camera la fiecare activare de drip
+  const m = getCakeMetrics({ ...config, toppings: [] })
+  const totalHeight = STAND_TOP + m.cakeHeight
+  const width = m.plateRadius * 2
+  const fit = (extent: number) => (extent / (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)))) * 1.2
+
+  if (mode === 'top') {
+    const target = new THREE.Vector3(0, STAND_TOP + m.cakeHeight, 0)
+    const d = fit(width) + 0.6
+    const el = THREE.MathUtils.degToRad(80)
+    const az = THREE.MathUtils.degToRad(12)
+    return {
+      target,
+      position: new THREE.Vector3(
+        target.x + d * Math.sin(az) * Math.cos(el),
+        target.y + d * Math.sin(el),
+        target.z + d * Math.cos(az) * Math.cos(el),
+      ),
+    }
+  }
+
+  const target = new THREE.Vector3(0, totalHeight * 0.46, 0)
+  const d = fit(Math.max(width, totalHeight * 1.1)) + 1.1
+  const el = THREE.MathUtils.degToRad(20)
+  const az = THREE.MathUtils.degToRad(28)
+  return {
+    target,
+    position: new THREE.Vector3(
+      target.x + d * Math.sin(az) * Math.cos(el),
+      target.y + d * Math.sin(el),
+      target.z + d * Math.cos(az) * Math.cos(el),
+    ),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Animație de cameră — se oprește imediat ce utilizatorul interacționează
+// ---------------------------------------------------------------------------
+
+function CameraRig({ goal, nonce }: { goal: CameraGoal; nonce: number }) {
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls) as unknown as OrbitControlsImpl | null
+  const active = useRef(false)
+
+  useEffect(() => {
+    active.current = true
+  }, [goal, nonce])
+
+  useEffect(() => {
+    if (!controls) return
+    const stop = () => {
+      active.current = false
+    }
+    controls.addEventListener('start', stop)
+    return () => controls.removeEventListener('start', stop)
+  }, [controls])
+
+  useFrame((_, delta) => {
+    if (!active.current || !controls) return
+    const k = 1 - Math.exp(-delta * 5)
+    camera.position.lerp(goal.position, k)
+    controls.target.lerp(goal.target, k)
+    controls.update()
+    if (camera.position.distanceTo(goal.position) < 0.01 && controls.target.distanceTo(goal.target) < 0.01) {
+      active.current = false
+    }
+  })
+
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// Scenă
+// ---------------------------------------------------------------------------
+
+function StudioLights() {
+  return (
+    <>
+      <ambientLight intensity={0.35} />
+      <hemisphereLight args={['#ffffff', '#dfe5ee', 0.45]} />
+      <directionalLight
+        position={[4.5, 8, 5]}
+        intensity={1.9}
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.025}
+        shadow-camera-near={1}
+        shadow-camera-far={25}
+        shadow-camera-left={-5}
+        shadow-camera-right={5}
+        shadow-camera-top={6}
+        shadow-camera-bottom={-3}
+      />
+      <directionalLight position={[-6, 4, 2]} intensity={0.6} color="#EAF0FF" />
+      <directionalLight position={[0, 5, -7]} intensity={0.7} color="#ffffff" />
+    </>
+  )
+}
+
+function ProceduralEnvironment() {
+  // Mediu de studio 100% procedural (fără HDR extern)
+  return (
+    <Environment resolution={256} environmentIntensity={0.85}>
+      <color attach="background" args={['#cfd6e2']} />
+      <Lightformer form="rect" intensity={3} position={[0, 6, 4]} scale={[12, 4, 1]} target={[0, 0, 0]} />
+      <Lightformer form="rect" intensity={1.6} position={[-6, 3, 0]} scale={[6, 5, 1]} target={[0, 0, 0]} />
+      <Lightformer form="rect" intensity={1.6} position={[6, 3, -1]} scale={[6, 5, 1]} target={[0, 0, 0]} />
+      <Lightformer form="circle" intensity={2} position={[0, 4, -6]} scale={5} target={[0, 0, 0]} />
+    </Environment>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Componenta principală
+// ---------------------------------------------------------------------------
+
+export default function CakeCanvas({ config }: { config: CakeConfig }) {
+  const [mode, setMode] = useState<ViewMode>('overview')
+  const [nonce, setNonce] = useState(0)
+
+  const goal = useMemo(
+    () => computeGoal(config, mode),
+    // Se reîncadrează doar când se schimbă dimensiunea, nivelurile sau modul de vizualizare
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config.size, config.tiers, mode],
+  )
+
+  const initialPosition = useMemo(
+    () => computeGoal(config, 'overview').position.toArray() as [number, number, number],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
+  const select = useCallback((next: ViewMode) => {
+    setMode(next)
+    setNonce((n) => n + 1)
+  }, [])
+
+  const pillBase =
+    'rounded-full px-4 py-2 text-xs font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2'
+
+  return (
+    <div className="relative h-full w-full overflow-hidden rounded-2xl bg-studio">
+      <Canvas
+        shadows="percentage"
+        dpr={[1, 2]}
+        camera={{ fov: FOV, near: 0.1, far: 100, position: initialPosition }}
+        gl={{ antialias: true, alpha: true }}
+        onCreated={({ gl }) => {
+          gl.toneMapping = THREE.ACESFilmicToneMapping
+          gl.toneMappingExposure = 1.05
+        }}
+      >
+        <StudioLights />
+        <ProceduralEnvironment />
+
+        <CakeModel config={config} />
+
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.0005, 0]} receiveShadow>
+          <planeGeometry args={[40, 40]} />
+          <shadowMaterial opacity={0.16} />
+        </mesh>
+        <ContactShadows position={[0, 0.002, 0]} opacity={0.4} scale={14} blur={2.6} far={3.2} resolution={1024} />
+
+        <OrbitControls
+          makeDefault
+          enablePan={false}
+          enableDamping
+          dampingFactor={0.08}
+          minDistance={3}
+          maxDistance={14}
+          minPolarAngle={0.12}
+          maxPolarAngle={Math.PI / 2 - 0.04}
+        />
+        <CameraRig goal={goal} nonce={nonce} />
+      </Canvas>
+
+      {/* Controale suprapuse */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-center justify-between gap-2 p-4">
+        <button
+          type="button"
+          onClick={() => select('overview')}
+          className={`pointer-events-auto ${pillBase} flex items-center gap-2 border border-line bg-white text-royal hover:border-royal`}
+        >
+          <RotateCcw size={14} />
+          Resetare
+        </button>
+        <div className="pointer-events-auto flex gap-2">
+          <button
+            type="button"
+            onClick={() => select('overview')}
+            aria-pressed={mode === 'overview'}
+            className={`${pillBase} bg-royal text-white hover:bg-royal-dark ${mode === 'overview' ? 'ring-2 ring-royal/30 ring-offset-2' : ''}`}
+          >
+            Vedere generală
+          </button>
+          <button
+            type="button"
+            onClick={() => select('top')}
+            aria-pressed={mode === 'top'}
+            className={`${pillBase} bg-royal text-white hover:bg-royal-dark ${mode === 'top' ? 'ring-2 ring-royal/30 ring-offset-2' : ''}`}
+          >
+            Vedere de sus
+          </button>
+        </div>
+      </div>
+
+      <div className="pointer-events-none absolute bottom-3 left-4 flex items-center gap-2 text-[11px] font-medium text-slate2">
+        <Move3d size={14} />
+        Trage pentru a roti · Derulează pentru zoom
+      </div>
+    </div>
+  )
+}
