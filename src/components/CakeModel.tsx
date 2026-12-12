@@ -1,11 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type DependencyList } from 'react'
+import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import {
-  CUT_FACING_ANGLE,
+  CRUMB_COUNT,
   CUT_WEDGES,
   DRIP_CAP,
   FROSTING_COLOR_OPTIONS,
+  SLICE_DURATION_S,
+  SLICE_INTRO_DELAY_MS,
+  SLICE_LIFT,
+  SLICE_SLIDE_DISTANCE,
+  SLICE_TILT,
   STAND_TOP,
   getCakeMetrics,
   getFlavorOption,
@@ -21,6 +27,11 @@ import {
 // Utilitare: random determinist, contururi, geometrii
 // ---------------------------------------------------------------------------
 
+const TAU = Math.PI * 2
+
+/** Cele două jumătăți ale fiecărui nivel: corpul tortului (fără felie) și felia decupată. */
+type Part = 'body' | 'slice'
+
 function mulberry32(seed: number) {
   let a = seed >>> 0
   return () => {
@@ -30,6 +41,15 @@ function mulberry32(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+}
+
+function hashString(str: string): number {
+  let h = 2166136261
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
 }
 
 /** Conturul 2D (în planul XY) pentru o formă. După rotateX(-π/2) devine contur în planul XZ (z = -y). */
@@ -122,10 +142,8 @@ function pointInPolygon(x: number, z: number, poly: { x: number; z: number }[]):
 }
 
 // ---------------------------------------------------------------------------
-// Secțiune: contururi 2D solide (watertight) cu pana lipsă
+// Secțiune: contururi 2D solide (watertight) pentru corp și pentru felia complementară
 // ---------------------------------------------------------------------------
-
-const TAU = Math.PI * 2
 
 interface V2 {
   x: number
@@ -138,11 +156,20 @@ function wrapPi(a: number): number {
   return r - Math.PI
 }
 
-/** true dacă punctul (x, z) din spațiul local al tortului cade în pana lipsă (cu o marjă). */
-function inCut(x: number, z: number, cut: CutWedge | null, margin = 0): boolean {
-  if (!cut) return false
+/** true dacă punctul (x, z) din spațiul local al tortului cade în pana feliei (cu o marjă). */
+function inCut(x: number, z: number, cut: CutWedge, margin = 0): boolean {
   const ang = Math.atan2(-z, x) // spațiul Shape: y = -z
   return Math.abs(wrapPi(ang - cut.center)) < cut.width / 2 + margin
+}
+
+/**
+ * Decide cărei jumătăți îi aparține o decorațiune. Punctele din pană merg pe felie,
+ * restul pe corp; centrul exact (vârful penei) aparține feliei. Împreună cele două
+ * jumătăți dau exact setul complet de decorațiuni (fără goluri când felia e închisă).
+ */
+function inPart(part: Part, x: number, z: number, cut: CutWedge): boolean {
+  const inside = Math.hypot(x, z) < 0.04 || inCut(x, z, cut, 0)
+  return part === 'slice' ? inside : !inside
 }
 
 function densePoints(shape: CakeShape, r: number, count = 288): V2[] {
@@ -185,11 +212,46 @@ function keptArc(poly: V2[], cut: CutWedge): V2[] {
     .map((i) => i.p)
 }
 
-/** Contur solid cu pana lipsă: capetele penei se unesc în (0, 0) → secțiune 100% plină. */
-function wedgeShape(shape: CakeShape, r: number, cut: CutWedge): THREE.Shape {
+/** Punctele conturului din interiorul penei, în ordine crescătoare a unghiului, începând de la muchia th1. */
+function wedgeArc(poly: V2[], cut: CutWedge): V2[] {
+  const th1 = cut.center - cut.width / 2
+  return poly
+    .map((p) => {
+      let rel = (Math.atan2(p.y, p.x) - th1) % TAU
+      if (rel < 0) rel += TAU
+      return { p, rel }
+    })
+    .filter((i) => i.rel > 1e-4 && i.rel < cut.width - 1e-4)
+    .sort((a, b) => a.rel - b.rel)
+    .map((i) => i.p)
+}
+
+/**
+ * Contur solid: corpul tortului cu pana lipsă (capetele penei se unesc în (0, 0)) sau felia
+ * complementară (pana însăși). Cele două conturi folosesc exact aceleași muchii de tăiere.
+ */
+function wedgeShape(shape: CakeShape, r: number, cut: CutWedge, part: Part): THREE.Shape {
   const th1 = cut.center - cut.width / 2
   const th2 = cut.center + cut.width / 2
   const s = new THREE.Shape()
+
+  if (part === 'slice') {
+    s.moveTo(0, 0)
+    if (shape === 'round') {
+      s.absarc(0, 0, r, th1, th2, false)
+      s.lineTo(0, 0)
+      return s
+    }
+    const poly = densePoints(shape, r)
+    const h1 = rayHit(poly, th1)
+    const h2 = rayHit(poly, th2)
+    s.lineTo(h1.x, h1.y)
+    for (const p of wedgeArc(poly, cut)) s.lineTo(p.x, p.y)
+    s.lineTo(h2.x, h2.y)
+    s.lineTo(0, 0)
+    return s
+  }
+
   if (shape === 'round') {
     s.moveTo(0, 0)
     s.absarc(0, 0, r, th2, th1 + TAU, false)
@@ -207,13 +269,29 @@ function wedgeShape(shape: CakeShape, r: number, cut: CutWedge): THREE.Shape {
   return s
 }
 
-/** Coajă de cremă în formă de „C": ocolește secțiunea, iar fețele tăiate rămân solide. */
-function ringShape(shape: CakeShape, ro: number, ri: number, cut: CutWedge): THREE.Shape {
+/** Coajă de cremă în formă de „C” (corp) sau segmentul complementar (felie). */
+function ringShape(shape: CakeShape, ro: number, ri: number, cut: CutWedge, part: Part): THREE.Shape {
   const th1 = cut.center - cut.width / 2
   const th2 = cut.center + cut.width / 2
   const outer = densePoints(shape, ro)
   const inner = densePoints(shape, ri)
   const s = new THREE.Shape()
+
+  if (part === 'slice') {
+    const o1 = rayHit(outer, th1)
+    s.moveTo(o1.x, o1.y)
+    for (const p of wedgeArc(outer, cut)) s.lineTo(p.x, p.y)
+    const o2 = rayHit(outer, th2)
+    s.lineTo(o2.x, o2.y)
+    const i2 = rayHit(inner, th2)
+    s.lineTo(i2.x, i2.y)
+    for (const p of wedgeArc(inner, cut).reverse()) s.lineTo(p.x, p.y)
+    const i1 = rayHit(inner, th1)
+    s.lineTo(i1.x, i1.y)
+    s.closePath()
+    return s
+  }
+
   const o2 = rayHit(outer, th2)
   s.moveTo(o2.x, o2.y)
   for (const p of keptArc(outer, cut)) s.lineTo(p.x, p.y)
@@ -228,20 +306,21 @@ function ringShape(shape: CakeShape, ro: number, ri: number, cut: CutWedge): THR
   return s
 }
 
-/** Geometrie de strat cu baza la y = 0 și vârful la y = height (ExtrudeGeometry, margini rotunjite). */
+/** Geometrie de strat cu baza la y = 0 și vârful la y = height (ExtrudeGeometry cu margini rotunjite fin). */
 function createSlabGeometry(
   shape: CakeShape,
   r: number,
   height: number,
   bevel: number,
-  cut: CutWedge | null,
+  part: Part,
   innerRadius: number | null,
 ): THREE.BufferGeometry {
+  const cut = CUT_WEDGES[shape]
   const ro = r - bevel
-  let outline: THREE.Shape
-  if (innerRadius !== null && cut) outline = ringShape(shape, ro, innerRadius + bevel, cut)
-  else if (cut) outline = wedgeShape(shape, ro, cut)
-  else outline = makeOutlineShape(shape, ro)
+  const outline =
+    innerRadius !== null
+      ? ringShape(shape, ro, innerRadius + bevel, cut, part)
+      : wedgeShape(shape, ro, cut, part)
 
   const extruded = new THREE.ExtrudeGeometry(outline, {
     depth: Math.max(height - 2 * bevel, 0.001),
@@ -260,8 +339,226 @@ function createSlabGeometry(
 }
 
 // ---------------------------------------------------------------------------
+// Texturi procedurale <canvas>: cremă de unt cu spatulă și blat poros de pandișpan
+// ---------------------------------------------------------------------------
+
+function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas 2D indisponibil')
+  return [canvas, ctx]
+}
+
+/** Desenează de 9 ori (cu deplasări ±dimensiune), pentru ca textura să se repete fără cusătură. */
+function drawWrapped(w: number, h: number, draw: (dx: number, dy: number) => void) {
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oy = -1; oy <= 1; oy++) draw(ox * w, oy * h)
+  }
+}
+
+let butterTexture: THREE.CanvasTexture | null = null
+
+/**
+ * Cremă de unt: striații orizontale de cuțit de paletă + micro-bule de aer.
+ * Aceeași hartă în tonuri de gri servește ca bumpMap și roughnessMap.
+ */
+function getButterTexture(): THREE.CanvasTexture {
+  if (butterTexture) return butterTexture
+  const S = 512
+  const [canvas, ctx] = makeCanvas(S, S)
+  const rand = mulberry32(7331)
+
+  ctx.fillStyle = '#EBEBEB'
+  ctx.fillRect(0, 0, S, S)
+
+  // Striații orizontale (periodice pe X ca să nu apară cusături)
+  ctx.lineCap = 'round'
+  for (let i = 0; i < 30; i++) {
+    const baseY = rand() * S
+    const width = 2 + rand() * 6
+    const amp = 1 + rand() * 3
+    const cycles = 1 + Math.floor(rand() * 3)
+    const phase = rand() * TAU
+    const dark = rand() < 0.55
+    ctx.strokeStyle = dark
+      ? `rgba(70,70,70,${0.1 + rand() * 0.16})`
+      : `rgba(255,255,255,${0.3 + rand() * 0.35})`
+    ctx.lineWidth = width
+    for (const oy of [-S, 0, S]) {
+      ctx.beginPath()
+      for (let x = 0; x <= S; x += 8) {
+        const y = baseY + oy + Math.sin((x / S) * TAU * cycles + phase) * amp
+        if (x === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    }
+  }
+
+  // Micro-bule de aer
+  for (let i = 0; i < 70; i++) {
+    const x = rand() * S
+    const y = rand() * S
+    const r = 0.8 + rand() * 2.2
+    drawWrapped(S, S, (dx, dy) => {
+      const g = ctx.createRadialGradient(x + dx - r * 0.3, y + dy - r * 0.3, 0, x + dx, y + dy, r)
+      g.addColorStop(0, 'rgba(60,60,60,0.55)')
+      g.addColorStop(0.7, 'rgba(90,90,90,0.25)')
+      g.addColorStop(1, 'rgba(255,255,255,0)')
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(x + dx, y + dy, r, 0, TAU)
+      ctx.fill()
+    })
+  }
+
+  // Granulație fină
+  for (let i = 0; i < 2600; i++) {
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.12)'
+    ctx.fillRect(rand() * S, rand() * S, 1.2, 1.2)
+  }
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.repeat.set(0.5, 0.5)
+  tex.anisotropy = 8
+  butterTexture = tex
+  return tex
+}
+
+interface SpongeTextures {
+  map: THREE.CanvasTexture
+  bump: THREE.Texture
+}
+
+const spongeCache = new Map<string, SpongeTextures>()
+
+/** Blat poros: structură celulară de miez de pandișpan, amestecată cu culoarea aromei alese. */
+function getSpongeTextures(hex: string): SpongeTextures {
+  const cached = spongeCache.get(hex)
+  if (cached) return cached
+
+  const S = 512
+  const [canvas, ctx] = makeCanvas(S, S)
+  const rand = mulberry32(hashString(hex))
+
+  ctx.fillStyle = hex
+  ctx.fillRect(0, 0, S, S)
+
+  // Variații line de ton (zone mai deschise / mai închise)
+  for (let i = 0; i < 260; i++) {
+    const x = rand() * S
+    const y = rand() * S
+    const r = 8 + rand() * 26
+    const light = rand() < 0.5
+    drawWrapped(S, S, (dx, dy) => {
+      const g = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r)
+      g.addColorStop(0, light ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)')
+      g.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(x + dx, y + dy, r, 0, TAU)
+      ctx.fill()
+    })
+  }
+
+  // Pori celulari
+  for (let i = 0; i < 520; i++) {
+    const x = rand() * S
+    const y = rand() * S
+    const rx = 1.5 + Math.pow(rand(), 2) * 6
+    const ry = rx * (0.55 + rand() * 0.45)
+    const rot = rand() * Math.PI
+    const dark = 0.22 + rand() * 0.25
+    drawWrapped(S, S, (dx, dy) => {
+      ctx.fillStyle = 'rgba(255,255,255,0.10)'
+      ctx.beginPath()
+      ctx.ellipse(x + dx + 0.8, y + dy + 0.8, rx, ry, rot, 0, TAU)
+      ctx.fill()
+      ctx.fillStyle = `rgba(0,0,0,${dark})`
+      ctx.beginPath()
+      ctx.ellipse(x + dx, y + dy, rx, ry, rot, 0, TAU)
+      ctx.fill()
+    })
+  }
+
+  // Granulație fină
+  for (let i = 0; i < 4000; i++) {
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.08)'
+    ctx.fillRect(rand() * S, rand() * S, 1, 1)
+  }
+
+  const map = new THREE.CanvasTexture(canvas)
+  map.colorSpace = THREE.SRGBColorSpace
+  map.wrapS = THREE.RepeatWrapping
+  map.wrapT = THREE.RepeatWrapping
+  map.repeat.set(0.45, 0.45)
+  map.anisotropy = 8
+
+  const bump = map.clone()
+  bump.colorSpace = THREE.NoColorSpace
+  bump.needsUpdate = true
+
+  const result = { map, bump }
+  spongeCache.set(hex, result)
+  return result
+}
+
+// ---------------------------------------------------------------------------
+// Hook: obiect three.js creat o dată și eliberat automat
+// ---------------------------------------------------------------------------
+
+function useDisposable<T extends { dispose(): void }>(factory: () => T, deps: DependencyList): T {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const obj = useMemo(factory, deps)
+  useEffect(() => () => obj.dispose(), [obj])
+  return obj
+}
+
+// ---------------------------------------------------------------------------
 // Primitive reutilizabile
 // ---------------------------------------------------------------------------
+
+type SlabVariant = 'sponge' | 'filling' | 'butter' | 'ganache'
+
+function createSlabMaterial(variant: SlabVariant, color: string): THREE.Material {
+  switch (variant) {
+    case 'sponge': {
+      const t = getSpongeTextures(color)
+      return new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        map: t.map,
+        bumpMap: t.bump,
+        bumpScale: 0.025,
+        roughness: 0.85,
+        metalness: 0,
+      })
+    }
+    case 'butter': {
+      const t = getButterTexture()
+      return new THREE.MeshStandardMaterial({
+        color,
+        bumpMap: t,
+        bumpScale: 0.016,
+        roughnessMap: t,
+        roughness: 0.56,
+        metalness: 0.02,
+      })
+    }
+    case 'ganache':
+      return new THREE.MeshPhysicalMaterial({
+        color,
+        roughness: 0.14,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.1,
+      })
+    default:
+      return new THREE.MeshStandardMaterial({ color, roughness: 0.45 })
+  }
+}
 
 interface SlabProps {
   shape: CakeShape
@@ -269,42 +566,30 @@ interface SlabProps {
   height: number
   y?: number
   color: string
-  roughness?: number
-  clearcoat?: number
+  variant: SlabVariant
   bevel?: number
-  /** Pana lipsă (null = strat întreg) */
-  cut?: CutWedge | null
-  /** Dacă e setat împreună cu `cut`, se generează o coajă în formă de „C" */
+  part: Part
+  /** Dacă e setat, se generează o coajă în formă de „C” / segmentul ei complementar */
   innerRadius?: number | null
 }
 
-function Slab({
-  shape,
-  radius,
-  height,
-  y = 0,
-  color,
-  roughness = 0.7,
-  clearcoat = 0,
-  bevel = 0.015,
-  cut = null,
-  innerRadius = null,
-}: SlabProps) {
-  const geometry = useMemo(
-    () => createSlabGeometry(shape, radius, height, bevel, cut, innerRadius),
-    [shape, radius, height, bevel, cut, innerRadius],
-  )
-  useEffect(() => () => geometry.dispose(), [geometry])
+/** Grosimea cojii de cremă de pe pereți */
+const SKIN = 0.05
+/** Grosimea capacului de cremă de pe fața superioară */
+const CAP = 0.05
+/** Rotunjirea fină a marginilor (ExtrudeGeometry: bevelSize / bevelThickness) */
+const BEVEL = 0.012
+/** Rotunjirea muchiei superioare a capacului de cremă */
+const CAP_BEVEL = 0.02
 
-  return (
-    <mesh geometry={geometry} position={[0, y, 0]} castShadow receiveShadow>
-      {clearcoat > 0 ? (
-        <meshPhysicalMaterial color={color} roughness={roughness} clearcoat={clearcoat} clearcoatRoughness={0.12} />
-      ) : (
-        <meshStandardMaterial color={color} roughness={roughness} />
-      )}
-    </mesh>
+function Slab({ shape, radius, height, y = 0, color, variant, bevel = BEVEL, part, innerRadius = null }: SlabProps) {
+  const geometry = useDisposable(
+    () => createSlabGeometry(shape, radius, height, bevel, part, innerRadius),
+    [shape, radius, height, bevel, part, innerRadius],
   )
+  const material = useDisposable(() => createSlabMaterial(variant, color), [variant, color])
+
+  return <mesh geometry={geometry} material={material} position={[0, y, 0]} castShadow receiveShadow />
 }
 
 interface InstancedProps {
@@ -360,22 +645,23 @@ function composeEuler(
   rx: number,
   ry: number,
   rz: number,
-  sc = 1,
+  sx = 1,
+  sy = sx,
+  sz = sx,
 ): THREE.Matrix4 {
   _p.set(px, py, pz)
   _e.set(rx, ry, rz, 'YXZ')
   _q.setFromEuler(_e)
-  _s.set(sc, sc, sc)
+  _s.set(sx, sy, sz)
   return _m.clone().compose(_p, _q, _s)
 }
 
 // ---------------------------------------------------------------------------
-// Geometrii și materiale partajate
+// Geometrii partajate (materialele sunt create per componentă, ca să poată
+// fi estompate independent pe felie)
 // ---------------------------------------------------------------------------
 
-const ROSETTE_BASE_GEO = new THREE.SphereGeometry(0.085, 20, 14)
-const ROSETTE_RING_GEO = new THREE.TorusGeometry(0.058, 0.026, 12, 24)
-const ROSETTE_TIP_GEO = new THREE.SphereGeometry(0.03, 12, 10)
+const PEARL_GEO = new THREE.SphereGeometry(1, 22, 16)
 
 const DRIP_BODY_GEO = new THREE.CylinderGeometry(0.04, 0.04, 1, 14, 1)
 const DRIP_BULB_GEO = new THREE.SphereGeometry(0.052, 14, 12)
@@ -387,46 +673,27 @@ const SPRINKLE_GEO = (() => {
 })()
 
 const CHERRY_GEO = new THREE.SphereGeometry(1, 32, 24)
+const CRUMB_GEO = new THREE.DodecahedronGeometry(1, 0)
 
-const DRIP_MATERIAL = new THREE.MeshPhysicalMaterial({
-  color: '#2A140B',
-  roughness: 0.3,
-  clearcoat: 0.6,
-  clearcoatRoughness: 0.15,
-  envMapIntensity: 0.35,
-})
-const SPRINKLE_MATERIAL = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4, metalness: 0.1 })
-const CHERRY_MATERIAL = new THREE.MeshPhysicalMaterial({
-  color: '#B0101F',
-  roughness: 0.18,
-  clearcoat: 1,
-  clearcoatRoughness: 0.05,
-})
-const STEM_MATERIAL = new THREE.MeshStandardMaterial({ color: '#5B6B2E', roughness: 0.7 })
-const SHARD_DARK = new THREE.MeshPhysicalMaterial({
-  color: '#34190E',
-  roughness: 0.35,
-  clearcoat: 0.6,
-  clearcoatRoughness: 0.2,
-  envMapIntensity: 0.4,
-})
-const SHARD_MILK = new THREE.MeshPhysicalMaterial({
-  color: '#8A5632',
-  roughness: 0.4,
-  clearcoat: 0.5,
-  clearcoatRoughness: 0.25,
-  envMapIntensity: 0.4,
-})
 const SPRINKLE_PALETTE = ['#E94B6A', '#F6C945', '#4FB3E8', '#7AC74F', '#FFFFFF', '#D4AF37', '#FF8FB1', '#D4AF37'].map(
   (c) => new THREE.Color(c),
 )
 
+const makeDripMaterial = () =>
+  new THREE.MeshPhysicalMaterial({
+    color: '#2A140B',
+    roughness: 0.14,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.1,
+    envMapIntensity: 0.55,
+  })
+
 // ---------------------------------------------------------------------------
-// Suportul de tort din porțelan
+// Suportul de tort din porțelan, cu bordură aurie
 // ---------------------------------------------------------------------------
 
 function CakeStand({ plateRadius }: { plateRadius: number }) {
-  const geometry = useMemo(() => {
+  const geometry = useDisposable(() => {
     // Profil (r, y) pentru un platou cu raza 1.6; scalat pe XZ în funcție de tort
     const pts: [number, number][] = [
       [0, 0],
@@ -457,64 +724,63 @@ function CakeStand({ plateRadius }: { plateRadius: number }) {
       128,
     )
   }, [])
-  useEffect(() => () => geometry.dispose(), [geometry])
 
   const s = plateRadius / 1.6
+  const rimGeometry = useDisposable(() => {
+    const g = new THREE.TorusGeometry(1.592 * s, 0.017, 16, 192)
+    g.rotateX(Math.PI / 2)
+    return g
+  }, [s])
+
   return (
-    <mesh geometry={geometry} scale={[s, 1, s]} castShadow receiveShadow>
-      <meshPhysicalMaterial
-        color="#FFFFFF"
-        roughness={0.18}
-        clearcoat={1}
-        clearcoatRoughness={0.08}
-        side={THREE.DoubleSide}
-      />
-    </mesh>
+    <group>
+      <mesh geometry={geometry} scale={[s, 1, s]} castShadow receiveShadow>
+        <meshPhysicalMaterial
+          color="#FFFFFF"
+          roughness={0.15}
+          clearcoat={0.6}
+          clearcoatRoughness={0.1}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      {/* Bordură metalică aurie */}
+      <mesh geometry={rimGeometry} position={[0, 0.702, 0]} castShadow>
+        <meshStandardMaterial color="#D4AF37" metalness={0.85} roughness={0.22} envMapIntensity={1.3} />
+      </mesh>
+    </group>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Rozete de cremă (stil „Cu aveline / Texturat")
+// Margele de cremă (stil „Cu aveline / Texturat”)
 // ---------------------------------------------------------------------------
 
-/** Marjă (radiani) față de muchiile penei lipsă în care nu se plasează decorațiuni */
-const DECOR_MARGIN = 0.1
-
-interface RosettesProps {
+interface PearlsProps {
   shape: CakeShape
   radius: number
   y: number
   color: string
-  cut: CutWedge | null
+  part: Part
+  /** Cât de mult intră mărgelele spre interior față de marginea tortului */
+  inset: number
 }
 
-function Rosettes({ shape, radius, y, color, cut }: RosettesProps) {
-  const material = useMemo(() => new THREE.MeshStandardMaterial({ color, roughness: 0.5 }), [color])
-  useEffect(() => () => material.dispose(), [material])
+const PEARL_RADIUS = 0.062
+const PEARL_SPACING = 0.122
 
-  const { bases, rings, tips } = useMemo(() => {
-    const count = Math.max(10, Math.round(outlineLength(shape, radius) / 0.19))
-    const pts = outlinePoints(shape, radius, count).filter((p) => !inCut(p.x, p.z, cut, DECOR_MARGIN))
-    const b: THREE.Matrix4[] = []
-    const r: THREE.Matrix4[] = []
-    const t: THREE.Matrix4[] = []
-    for (const p of pts) {
-      const x = p.x + p.nx * 0.005
-      const z = p.z + p.nz * 0.005
-      b.push(compose(x, y + 0.05, z, 0, 1, 0.8, 1))
-      r.push(composeEuler(x, y + 0.075, z, Math.PI / 2, 0, 0))
-      t.push(compose(x, y + 0.115, z, 0, 1, 1.1, 1))
-    }
-    return { bases: b, rings: r, tips: t }
-  }, [shape, radius, y, cut])
+function PearlBorder({ shape, radius, y, color, part, inset }: PearlsProps) {
+  const material = useDisposable(() => new THREE.MeshStandardMaterial({ color, roughness: 0.5 }), [color])
 
-  return (
-    <>
-      <Instanced geometry={ROSETTE_BASE_GEO} material={material} matrices={bases} />
-      <Instanced geometry={ROSETTE_RING_GEO} material={material} matrices={rings} />
-      <Instanced geometry={ROSETTE_TIP_GEO} material={material} matrices={tips} />
-    </>
-  )
+  const matrices = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
+    const count = Math.max(12, Math.round(outlineLength(shape, radius) / PEARL_SPACING))
+    const pts = outlinePoints(shape, radius, count).filter((p) => inPart(part, p.x, p.z, cut))
+    return pts.map((p) =>
+      compose(p.x - p.nx * inset, y, p.z - p.nz * inset, 0, PEARL_RADIUS, PEARL_RADIUS * 0.94, PEARL_RADIUS),
+    )
+  }, [shape, radius, y, part, inset])
+
+  return <Instanced geometry={PEARL_GEO} material={material} matrices={matrices} />
 }
 
 // ---------------------------------------------------------------------------
@@ -527,11 +793,14 @@ interface DripProps {
   height: number
   topY: number
   seed: number
-  cut: CutWedge | null
+  part: Part
 }
 
-function ChocolateDrip({ shape, radius, height, topY, seed, cut }: DripProps) {
+function ChocolateDrip({ shape, radius, height, topY, seed, part }: DripProps) {
+  const material = useDisposable(makeDripMaterial, [])
+
   const { bodies, bulbs } = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
     const rand = mulberry32(seed)
     const count = Math.max(14, Math.round(outlineLength(shape, radius) / 0.105))
     const pts = outlinePoints(shape, radius, count)
@@ -541,14 +810,14 @@ function ChocolateDrip({ shape, radius, height, topY, seed, cut }: DripProps) {
     for (const p of pts) {
       const len = 0.1 + Math.pow(rand(), 1.6) * (maxLen - 0.1)
       const w = 0.85 + rand() * 0.35
-      if (inCut(p.x, p.z, cut, DECOR_MARGIN)) continue
+      if (!inPart(part, p.x, p.z, cut)) continue
       const yaw = Math.atan2(p.nx, p.nz)
       const top = topY + 0.02
       b.push(compose(p.x, top - len / 2, p.z, yaw, w, len, 0.55))
       u.push(compose(p.x, top - len, p.z, yaw, w, 1, 0.55))
     }
     return { bodies: b, bulbs: u }
-  }, [shape, radius, height, topY, seed, cut])
+  }, [shape, radius, height, topY, seed, part])
 
   return (
     <>
@@ -558,13 +827,12 @@ function ChocolateDrip({ shape, radius, height, topY, seed, cut }: DripProps) {
         height={DRIP_CAP}
         y={topY}
         color="#2A140B"
-        roughness={0.38}
-        clearcoat={0.4}
+        variant="ganache"
         bevel={0.016}
-        cut={cut}
+        part={part}
       />
-      <Instanced geometry={DRIP_BODY_GEO} material={DRIP_MATERIAL} matrices={bodies} />
-      <Instanced geometry={DRIP_BULB_GEO} material={DRIP_MATERIAL} matrices={bulbs} />
+      <Instanced geometry={DRIP_BODY_GEO} material={material} matrices={bodies} />
+      <Instanced geometry={DRIP_BULB_GEO} material={material} matrices={bulbs} />
     </>
   )
 }
@@ -580,32 +848,43 @@ interface SprinklesProps {
   inset: number
   y: number
   seed: number
-  cut: CutWedge | null
+  part: Part
 }
 
-function Sprinkles({ shape, radius, innerExclusion, inset, y, seed, cut }: SprinklesProps) {
+function Sprinkles({ shape, radius, innerExclusion, inset, y, seed, part }: SprinklesProps) {
+  const material = useDisposable(
+    () => new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4, metalness: 0.1 }),
+    [],
+  )
+
   const { matrices, colors } = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
     const rand = mulberry32(seed)
     const poly = outlinePoints(shape, Math.max(radius - inset, 0.1), 90)
     const area = Math.PI * (radius * radius - innerExclusion * innerExclusion)
     const target = Math.round(Math.min(130, Math.max(24, area * 26)))
     const m: THREE.Matrix4[] = []
     const c: THREE.Color[] = []
+    let accepted = 0
     let guard = 0
-    while (m.length < target && guard < target * 80) {
+    // Setul complet se generează o singură dată (independent de jumătate), apoi se împarte corp / felie
+    while (accepted < target && guard < target * 80) {
       guard++
       const x = (rand() * 2 - 1) * radius
       const z = (rand() * 2 - 1) * radius
       if (!pointInPolygon(x, z, poly)) continue
       if (Math.hypot(x, z) < innerExclusion) continue
-      if (inCut(x, z, cut, DECOR_MARGIN)) continue
-      m.push(composeEuler(x, y + 0.012, z, 0, rand() * Math.PI, 0))
-      c.push(SPRINKLE_PALETTE[Math.floor(rand() * SPRINKLE_PALETTE.length)])
+      const rot = rand() * Math.PI
+      const color = SPRINKLE_PALETTE[Math.floor(rand() * SPRINKLE_PALETTE.length)]
+      accepted++
+      if (!inPart(part, x, z, cut)) continue
+      m.push(composeEuler(x, y + 0.012, z, 0, rot, 0))
+      c.push(color)
     }
     return { matrices: m, colors: c }
-  }, [shape, radius, innerExclusion, inset, y, seed, cut])
+  }, [shape, radius, innerExclusion, inset, y, seed, part])
 
-  return <Instanced geometry={SPRINKLE_GEO} material={SPRINKLE_MATERIAL} matrices={matrices} colors={colors} />
+  return <Instanced geometry={SPRINKLE_GEO} material={material} matrices={matrices} colors={colors} />
 }
 
 /** Poziții simetrice (x, z) în raport cu raza nivelului superior. */
@@ -630,13 +909,28 @@ function cherryLayout(shape: CakeShape, r: number): [number, number][] {
   return out
 }
 
-function Cherries({ shape, radius, y, cut }: { shape: CakeShape; radius: number; y: number; cut: CutWedge | null }) {
-  const cherryR = Math.min(0.1, Math.max(0.06, (0.1 * radius) / 0.9))
-  const positions = useMemo(
-    () => cherryLayout(shape, radius).filter(([x, z]) => !(cut && (Math.hypot(x, z) < 0.05 || inCut(x, z, cut, DECOR_MARGIN + 0.1)))),
-    [shape, radius, cut],
+function Cherries({ shape, radius, y, part }: { shape: CakeShape; radius: number; y: number; part: Part }) {
+  const cherryMaterial = useDisposable(
+    () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#B0101F',
+        roughness: 0.14,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.1,
+      }),
+    [],
   )
-  const stemGeo = useMemo(() => {
+  const stemMaterial = useDisposable(() => new THREE.MeshStandardMaterial({ color: '#5B6B2E', roughness: 0.7 }), [])
+
+  const cherryR = Math.min(0.1, Math.max(0.06, (0.1 * radius) / 0.9))
+  const positions = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
+    return cherryLayout(shape, radius)
+      .map(([x, z], i) => ({ x, z, i }))
+      .filter((c) => inPart(part, c.x, c.z, cut))
+  }, [shape, radius, part])
+
+  const stemGeo = useDisposable(() => {
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.85, 0),
       new THREE.Vector3(0.18, 1.7, 0.05),
@@ -644,22 +938,62 @@ function Cherries({ shape, radius, y, cut }: { shape: CakeShape; radius: number;
     ])
     return new THREE.TubeGeometry(curve, 14, 0.08, 6, false)
   }, [])
-  useEffect(() => () => stemGeo.dispose(), [stemGeo])
 
   return (
     <>
-      {positions.map(([x, z], i) => (
-        <group key={i} position={[x, y + cherryR * 0.9, z]} rotation={[0, (i * 2.4) % (Math.PI * 2), 0]}>
-          <mesh geometry={CHERRY_GEO} material={CHERRY_MATERIAL} scale={[cherryR, cherryR * 0.92, cherryR]} castShadow />
-          <mesh geometry={stemGeo} material={STEM_MATERIAL} scale={[cherryR, cherryR, cherryR]} castShadow />
+      {positions.map((c) => (
+        <group key={c.i} position={[c.x, y + cherryR * 0.9, c.z]} rotation={[0, (c.i * 2.4) % (Math.PI * 2), 0]}>
+          <mesh
+            geometry={CHERRY_GEO}
+            material={cherryMaterial}
+            scale={[cherryR, cherryR * 0.92, cherryR]}
+            castShadow
+          />
+          <mesh geometry={stemGeo} material={stemMaterial} scale={[cherryR, cherryR, cherryR]} castShadow />
         </group>
       ))}
     </>
   )
 }
 
-function ChocolateShards({ radius, y, seed, cut }: { radius: number; y: number; seed: number; cut: CutWedge | null }) {
+function ChocolateShards({
+  shape,
+  radius,
+  y,
+  seed,
+  part,
+}: {
+  shape: CakeShape
+  radius: number
+  y: number
+  seed: number
+  part: Part
+}) {
+  const darkMaterial = useDisposable(
+    () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#34190E',
+        roughness: 0.35,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.2,
+        envMapIntensity: 0.4,
+      }),
+    [],
+  )
+  const milkMaterial = useDisposable(
+    () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#8A5632',
+        roughness: 0.4,
+        clearcoat: 0.5,
+        clearcoatRoughness: 0.25,
+        envMapIntensity: 0.4,
+      }),
+    [],
+  )
+
   const shards = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
     const rand = mulberry32(seed)
     const scale = Math.min(1, Math.max(0.55, radius / 0.9))
     const items: { x: number; z: number; angle: number; w: number; h: number; tilt: number; spin: number; milk: boolean }[] = []
@@ -679,21 +1013,15 @@ function ChocolateShards({ radius, y, seed, cut }: { radius: number; y: number; 
       })
     }
     items.push({ x: 0, z: 0, angle: 0.4, w: 0.2 * scale, h: 0.62 * scale, tilt: 0.08, spin: 0.2, milk: false })
-    // Bucățile din apropierea penei lipsă nu se plasează (ar atârna în aer)
-    return cut ? items.filter((it) => Math.hypot(it.x, it.z) > 0.05 && !inCut(it.x, it.z, cut, DECOR_MARGIN + 0.25)) : items
-  }, [radius, seed, cut])
+    return items.filter((it) => inPart(part, it.x, it.z, cut))
+  }, [shape, radius, seed, part])
 
   return (
     <>
       {shards.map((s, i) => (
         <group key={i} position={[s.x, y - 0.015, s.z]} rotation={[0, -s.angle, 0]}>
           <group rotation={[s.spin, 0, -s.tilt]}>
-            <mesh
-              position={[0, s.h / 2, 0]}
-              material={s.milk ? SHARD_MILK : SHARD_DARK}
-              castShadow
-              receiveShadow
-            >
+            <mesh position={[0, s.h / 2, 0]} material={s.milk ? milkMaterial : darkMaterial} castShadow receiveShadow>
               <boxGeometry args={[0.035, s.h, s.w]} />
             </mesh>
           </group>
@@ -704,7 +1032,7 @@ function ChocolateShards({ radius, y, seed, cut }: { radius: number; y: number; 
 }
 
 // ---------------------------------------------------------------------------
-// Un nivel de tort
+// Un nivel de tort (jumătatea „body” sau „slice”)
 // ---------------------------------------------------------------------------
 
 interface TierProps {
@@ -718,20 +1046,14 @@ interface TierProps {
   /** Raza nivelului superior (0 dacă nu există) */
   upperRadius: number
   toppings: CakeConfig['toppings']
-  /** Pana lipsă (null = tort întreg) */
-  cut: CutWedge | null
+  part: Part
 }
 
-/** Grosimea cojii de cremă de pe pereți */
-const SKIN = 0.05
-/** Grosimea capacului de cremă de pe fața superioară */
-const CAP = 0.05
-const BEVEL = 0.015
-
-function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRadius, toppings, cut }: TierProps) {
+function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRadius, toppings, part }: TierProps) {
   const { radius: r, height: H, y, index } = dims
   const frosted = style !== 'naked'
   const topY = H
+  const surfaceY = topY + (hasDrip ? DRIP_CAP : 0)
 
   // Straturi interioare: 3 blaturi + 2 straturi de cremă (alternate)
   const layers = useMemo(() => {
@@ -750,37 +1072,33 @@ function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRa
   }, [H, frosted])
 
   const seed = 1000 + index * 97
-  const showLayers = !frosted || cut !== null
   const coreRadius = frosted ? r - SKIN : r
 
   return (
     <group position={[0, y, 0]}>
-      {showLayers &&
-        layers.map((l, i) => (
-          <Slab
-            key={i}
-            shape={shape}
-            radius={!frosted && l.kind === 'cream' ? coreRadius + 0.018 : coreRadius}
-            height={l.h}
-            y={l.y}
-            color={l.kind === 'sponge' ? flavor.sponge : flavor.filling}
-            roughness={l.kind === 'sponge' ? 0.92 : 0.45}
-            bevel={BEVEL}
-            cut={cut}
-          />
-        ))}
+      {layers.map((l, i) => (
+        <Slab
+          key={i}
+          shape={shape}
+          radius={!frosted && l.kind === 'cream' ? coreRadius + 0.018 : coreRadius}
+          height={l.h}
+          y={l.y}
+          color={l.kind === 'sponge' ? flavor.sponge : flavor.filling}
+          variant={l.kind === 'sponge' ? 'sponge' : 'filling'}
+          part={part}
+        />
+      ))}
 
-      {frosted && cut && (
+      {frosted && (
         <>
-          {/* Coajă de cremă în formă de „C" + capac: fețele tăiate rămân solide */}
+          {/* Coajă de cremă în formă de „C” + capac: fețele tăiate rămân solide */}
           <Slab
             shape={shape}
             radius={r}
             height={H - CAP * 0.5}
             color={frostingHex}
-            roughness={0.55}
-            bevel={BEVEL}
-            cut={cut}
+            variant="butter"
+            part={part}
             innerRadius={coreRadius}
           />
           <Slab
@@ -789,25 +1107,21 @@ function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRa
             height={CAP}
             y={H - CAP}
             color={frostingHex}
-            roughness={0.55}
-            bevel={BEVEL}
-            cut={cut}
+            variant="butter"
+            bevel={CAP_BEVEL}
+            part={part}
           />
         </>
       )}
 
-      {frosted && !cut && (
-        <Slab shape={shape} radius={r} height={H} color={frostingHex} roughness={0.55} bevel={0.035} />
-      )}
-
       {style === 'textured' && (
         <>
-          <Rosettes shape={shape} radius={r} y={H} color={frostingHex} cut={cut} />
-          <Rosettes shape={shape} radius={r} y={0.0} color={frostingHex} cut={cut} />
+          <PearlBorder shape={shape} radius={r} y={surfaceY + 0.018} color={frostingHex} part={part} inset={0.045} />
+          <PearlBorder shape={shape} radius={r} y={0.05} color={frostingHex} part={part} inset={0} />
         </>
       )}
 
-      {hasDrip && <ChocolateDrip shape={shape} radius={r} height={H} topY={topY} seed={seed} cut={cut} />}
+      {hasDrip && <ChocolateDrip shape={shape} radius={r} height={H} topY={topY} seed={seed} part={part} />}
 
       {toppings.includes('sprinkles') && (
         <Sprinkles
@@ -815,27 +1129,132 @@ function Tier({ dims, shape, flavor, style, frostingHex, hasDrip, isTop, upperRa
           radius={r}
           innerExclusion={isTop ? 0 : upperRadius + 0.1}
           inset={style === 'textured' ? 0.26 : 0.12}
-          y={topY + (hasDrip ? DRIP_CAP : 0)}
+          y={surfaceY}
           seed={seed + 7}
-          cut={cut}
+          part={part}
         />
       )}
 
-      {isTop && toppings.includes('cherries') && (
-        <Cherries shape={shape} radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} cut={cut} />
-      )}
+      {isTop && toppings.includes('cherries') && <Cherries shape={shape} radius={r} y={surfaceY} part={part} />}
       {isTop && toppings.includes('chocolateShards') && (
-        <ChocolateShards radius={r} y={topY + (hasDrip ? DRIP_CAP : 0)} seed={seed + 13} cut={cut} />
+        <ChocolateShards shape={shape} radius={r} y={surfaceY} seed={seed + 13} part={part} />
       )}
     </group>
   )
+}
+
+interface TierStackProps {
+  tiers: TierDims[]
+  shape: CakeShape
+  flavor: FlavorOption
+  style: FrostingStyle
+  frostingHex: string
+  hasDrip: boolean
+  toppings: CakeConfig['toppings']
+  part: Part
+}
+
+function TierStack({ tiers, shape, flavor, style, frostingHex, hasDrip, toppings, part }: TierStackProps) {
+  return (
+    <>
+      {tiers.map((t, i) => (
+        <Tier
+          key={t.index}
+          dims={t}
+          shape={shape}
+          flavor={flavor}
+          style={style}
+          frostingHex={frostingHex}
+          hasDrip={hasDrip}
+          isTop={i === tiers.length - 1}
+          upperRadius={tiers[i + 1]?.radius ?? 0}
+          toppings={toppings}
+          part={part}
+        />
+      ))}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Firimituri împrăștiate pe farfurie, în amprenta feliei lipsă
+// ---------------------------------------------------------------------------
+
+function Crumbs({ shape, baseRadius, spongeHex }: { shape: CakeShape; baseRadius: number; spongeHex: string }) {
+  const material = useDisposable(() => new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92 }), [])
+
+  const { matrices, colors } = useMemo(() => {
+    const cut = CUT_WEDGES[shape]
+    const poly = densePoints(shape, baseRadius, 200)
+    const rand = mulberry32(4242)
+    const base = new THREE.Color(spongeHex)
+    const m: THREE.Matrix4[] = []
+    const c: THREE.Color[] = []
+    for (let i = 0; i < CRUMB_COUNT; i++) {
+      const ang = cut.center + (rand() - 0.5) * cut.width * 0.96
+      const hit = rayHit(poly, ang)
+      const edge = Math.hypot(hit.x, hit.y)
+      const rho = edge * (0.14 + rand() * 0.9)
+      const x = Math.cos(ang) * rho
+      const z = -Math.sin(ang) * rho
+      // Micro-scale între 0.008 și 0.022, cu mulți fragmenți mici și câțiva mai mari
+      const s = 0.008 + Math.pow(rand(), 1.7) * 0.014
+      m.push(
+        composeEuler(
+          x,
+          s * 0.5,
+          z,
+          rand() * Math.PI,
+          rand() * TAU,
+          rand() * Math.PI,
+          s * (0.9 + rand() * 0.5),
+          s * 0.6,
+          s * (0.9 + rand() * 0.5),
+        ),
+      )
+      c.push(base.clone().offsetHSL(0, 0, (rand() - 0.5) * 0.12))
+    }
+    return { matrices: m, colors: c }
+  }, [shape, baseRadius, spongeHex])
+
+  return <Instanced geometry={CRUMB_GEO} material={material} matrices={matrices} colors={colors} />
+}
+
+// ---------------------------------------------------------------------------
+// Animație: felia iese radial, se ridică, se înclină și se estompează
+// ---------------------------------------------------------------------------
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
+/** Setează opacitatea tuturor materialelor dintr-un grup (materialele sunt proprii fiecărei jumătăți). */
+function setGroupOpacity(group: THREE.Object3D, opacity: number) {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh
+    if (!mesh.isMesh) return
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    for (const mat of mats) {
+      if (!mat.transparent) {
+        mat.transparent = true
+        mat.needsUpdate = true
+      }
+      mat.opacity = opacity
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
 // Modelul complet
 // ---------------------------------------------------------------------------
 
-export default function CakeModel({ config }: { config: CakeConfig }) {
+interface CakeModelProps {
+  config: CakeConfig
+  /** Se incrementează pentru a reda din nou animația feliei */
+  replayNonce?: number
+}
+
+export default function CakeModel({ config, replayNonce = 0 }: CakeModelProps) {
   const metrics = useMemo(
     () => getCakeMetrics(config),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -844,29 +1263,124 @@ export default function CakeModel({ config }: { config: CakeConfig }) {
   const flavor = getFlavorOption(config.flavor)
   const frostingHex = (FROSTING_COLOR_OPTIONS.find((c) => c.id === config.frostingColor) ?? FROSTING_COLOR_OPTIONS[0]).hex
   const hasDrip = config.toppings.includes('drip')
-  const cut = config.showCutaway ? CUT_WEDGES[config.shape] : null
-  // Rotește tortul astfel încât felia lipsă să se deschidă spre cameră
-  const yaw = cut ? -cut.center - CUT_FACING_ANGLE : 0
+  const cut = CUT_WEDGES[config.shape]
+
+  const sliceRef = useRef<THREE.Group>(null)
+  const crumbsRef = useRef<THREE.Group>(null)
+
+  // Direcția bisectoarei penei în planul XZ și axa de înclinare (perpendiculară, orizontală)
+  const { dir, tiltAxis } = useMemo(() => {
+    const d = new THREE.Vector3(Math.cos(cut.center), 0, -Math.sin(cut.center))
+    return { dir: d, tiltAxis: new THREE.Vector3(d.z, 0, -d.x) }
+  }, [cut.center])
+
+  // 0 = felia e la locul ei (tort întreg), 1 = felia a ieșit complet și s-a estompat
+  const progress = useRef(0)
+  const target = useRef(0)
+  const lastApplied = useRef(-1)
+  const introPlayed = useRef(false)
+  const cutawayRef = useRef(config.showCutaway)
+  cutawayRef.current = config.showCutaway
+
+  // Pornește / inversează animația la schimbarea „Secțiune interior”.
+  // La încărcarea paginii, extragerea începe după o pauză de 350 ms.
+  useEffect(() => {
+    if (!config.showCutaway) {
+      target.current = 0
+      return
+    }
+    const delay = introPlayed.current ? 0 : SLICE_INTRO_DELAY_MS
+    const timer = window.setTimeout(() => {
+      introPlayed.current = true
+      target.current = 1
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [config.showCutaway])
+
+  // Redă din nou extragerea feliei (butonul de reluare)
+  const firstReplay = useRef(replayNonce)
+  useEffect(() => {
+    if (replayNonce === firstReplay.current) return
+    progress.current = 0
+    target.current = 0
+    lastApplied.current = -1
+    const timer = window.setTimeout(() => {
+      if (cutawayRef.current) target.current = 1
+    }, 260)
+    return () => window.clearTimeout(timer)
+  }, [replayNonce])
+
+  // Materialele se recreează la schimbarea configurației: la următorul cadru se reaplică starea curentă
+  useLayoutEffect(() => {
+    lastApplied.current = -1
+  })
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05)
+    if (progress.current !== target.current) {
+      const step = dt / SLICE_DURATION_S
+      progress.current =
+        target.current > progress.current
+          ? Math.min(target.current, progress.current + step)
+          : Math.max(target.current, progress.current - step)
+    }
+    const p = progress.current
+    if (p === lastApplied.current) return
+    lastApplied.current = p
+
+    const slice = sliceRef.current
+    if (slice) {
+      const e = easeInOutCubic(p)
+      slice.position.set(dir.x * SLICE_SLIDE_DISTANCE * e, SLICE_LIFT * e, dir.z * SLICE_SLIDE_DISTANCE * e)
+      slice.quaternion.setFromAxisAngle(tiltAxis, SLICE_TILT * e)
+      // Estompare spre finalul deplasării, ca secțiunea interioară să fie complet vizibilă
+      const opacity = 1 - THREE.MathUtils.smoothstep(p, 0.62, 0.97)
+      slice.visible = opacity > 0.01
+      if (slice.visible) setGroupOpacity(slice, opacity)
+    }
+
+    const crumbs = crumbsRef.current
+    if (crumbs) {
+      const o = THREE.MathUtils.smoothstep(p, 0.25, 0.85)
+      crumbs.visible = o > 0.01
+      if (crumbs.visible) setGroupOpacity(crumbs, o)
+    }
+  })
 
   return (
     <group>
       <CakeStand plateRadius={metrics.plateRadius} />
-      <group position={[0, STAND_TOP, 0]} rotation={[0, yaw, 0]}>
-        {metrics.tiers.map((t, i) => (
-          <Tier
-            key={t.index}
-            dims={t}
+      <group position={[0, STAND_TOP, 0]}>
+        {/* Corpul tortului: aceeași structură, dar fără pana frontală */}
+        <TierStack
+          tiers={metrics.tiers}
+          shape={config.shape}
+          flavor={flavor}
+          style={config.frostingStyle}
+          frostingHex={frostingHex}
+          hasDrip={hasDrip}
+          toppings={config.toppings}
+          part="body"
+        />
+
+        {/* Felia complementară (strat, cremă, margele, drip și toppinguri identice) */}
+        <group ref={sliceRef}>
+          <TierStack
+            tiers={metrics.tiers}
             shape={config.shape}
             flavor={flavor}
             style={config.frostingStyle}
             frostingHex={frostingHex}
             hasDrip={hasDrip}
-            isTop={i === metrics.tiers.length - 1}
-            upperRadius={metrics.tiers[i + 1]?.radius ?? 0}
             toppings={config.toppings}
-            cut={cut}
+            part="slice"
           />
-        ))}
+        </group>
+
+        {/* Firimituri pe farfurie, în locul feliei */}
+        <group ref={crumbsRef}>
+          <Crumbs shape={config.shape} baseRadius={metrics.baseRadius} spongeHex={flavor.sponge} />
+        </group>
       </group>
     </group>
   )

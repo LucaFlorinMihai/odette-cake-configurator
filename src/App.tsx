@@ -35,7 +35,8 @@ export default function App() {
         <section className="mx-auto grid max-w-[1360px] gap-6 px-4 pb-4 sm:px-6 lg:grid-cols-[56fr_44fr]">
           {/* Stânga: studio 3D lipicios */}
           <div className="lg:sticky lg:top-6 lg:self-start">
-            <div className="h-[420px] overflow-hidden rounded-[20px] border border-line bg-studio lg:h-[620px]">
+            {/* Scenă deschisă, fără cadru: tortul se contopește aerisit cu pagina */}
+            <div className="h-[440px] overflow-hidden rounded-2xl bg-studio sm:h-[520px] lg:h-[660px]">
               <CakeCanvas config={config} onChange={updateConfig} />
             </div>
           </div>

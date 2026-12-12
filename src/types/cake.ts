@@ -10,6 +10,8 @@ export type FlavorId = 'vanilla' | 'chocolate' | 'redvelvet' | 'caramel' | 'pist
 export type FrostingStyle = 'naked' | 'smooth' | 'textured'
 export type FrostingColorId = 'butter' | 'pink' | 'blue' | 'sage' | 'chocolate' | 'lavender'
 export type ToppingId = 'drip' | 'sprinkles' | 'cherries' | 'chocolateShards'
+/** Fundalul scenei 3D: atelier de patiserie (blat de marmură) sau studio neutru */
+export type BackdropMode = 'atelier' | 'studio'
 
 export interface CakeConfig {
   shape: CakeShape
@@ -100,7 +102,7 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'vanilla',
     label: 'Vanilie & Fructe de pădure',
-    description: 'Blat pufos de vanilie & inserție fructe de pădure',
+    description: 'Blat pufos de vanilie Bourbon și inserție aromată de fructe de pădure.',
     sponge: '#F3D59B',
     filling: '#C83E6B',
     price: 0,
@@ -108,7 +110,7 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'chocolate',
     label: 'Ciocolată belgiană',
-    description: 'Blat umed de cacao & ganache fin',
+    description: 'Blat umed de cacao intensă și ganache catifelat de ciocolată neagră.',
     sponge: '#4A2C1D',
     filling: '#2B170E',
     price: 0,
@@ -116,7 +118,7 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'redvelvet',
     label: 'Red Velvet',
-    description: 'Blat catifelat roșu & cremă de brânză',
+    description: 'Blat catifelat roșu cu note fine de cacao și cremă fină de brânză.',
     sponge: '#9E1B24',
     filling: '#FAF6F0',
     price: 0,
@@ -124,7 +126,7 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'caramel',
     label: 'Caramel sărat',
-    description: 'Blat caramelizat & cremă unt cu caramel',
+    description: 'Blat caramelizat și cremă aerată de unt cu caramel sărat artizanal.',
     sponge: '#C68642',
     filling: '#E0A96D',
     price: 0,
@@ -132,7 +134,7 @@ export const FLAVOR_OPTIONS: FlavorOption[] = [
   {
     id: 'pistachio',
     label: 'Fistic & Zmeură',
-    description: 'Blat cu pastă de fistic & cremă zmeură',
+    description: 'Blat fraged cu pastă pură de fistic și cremă ușor acrișoară de zmeură.',
     sponge: '#93B874',
     filling: '#D94E73',
     price: 0,
@@ -234,6 +236,11 @@ export function normalizeConfig(config: CakeConfig): CakeConfig {
 // ---------------------------------------------------------------------------
 
 export interface PriceLine {
+  /** Categoria rândului (ex.: „Formă”, „Aromă”) */
+  group: string
+  /** Opțiunea aleasă (ex.: „Rotund”) */
+  detail: string
+  /** Etichetă completă, ex.: „Formă: Rotund” */
   label: string
   value: number
 }
@@ -255,6 +262,10 @@ export function getFrostingColorOption(id: FrostingColorId): ColorOption {
   return FROSTING_COLOR_OPTIONS.find((o) => o.id === id) ?? FROSTING_COLOR_OPTIONS[0]
 }
 
+/**
+ * Bonul live al tortului: un rând pentru fiecare selecție activă.
+ * Toate prețurile sunt 0 lei (placeholder), dar suma se calculează corect din `price`.
+ */
 export function calculatePrice(config: CakeConfig): PriceBreakdown {
   const shape = SHAPE_OPTIONS.find((o) => o.id === config.shape)
   const size = SIZE_OPTIONS.find((o) => o.id === config.size)
@@ -267,15 +278,18 @@ export function calculatePrice(config: CakeConfig): PriceBreakdown {
       : FROSTING_COLOR_OPTIONS.find((o) => o.id === config.frostingColor)
 
   const lines: PriceLine[] = []
-  if (shape) lines.push({ label: `Formă: ${shape.label}`, value: shape.price })
-  if (size) lines.push({ label: `Dimensiune: ${size.label}`, value: size.price })
-  if (tiers) lines.push({ label: `Niveluri: ${tiers.label}`, value: tiers.price })
-  if (flavor) lines.push({ label: `Interior: ${flavor.label}`, value: flavor.price })
-  if (style) lines.push({ label: `Stil: ${style.label}`, value: style.price })
-  if (color) lines.push({ label: `Culoare cremă: ${color.label}`, value: color.price })
+  const push = (group: string, detail: string, value: number) =>
+    lines.push({ group, detail, label: `${group}: ${detail}`, value })
+
+  if (shape) push('Formă', shape.label, shape.price)
+  if (size) push('Dimensiune', `${size.label} (Ø ${size.diameterCm} cm)`, size.price)
+  if (tiers) push('Niveluri', tiers.label, tiers.price)
+  if (flavor) push('Aromă', flavor.label, flavor.price)
+  if (style) push('Decor exterior', style.label, style.price)
+  if (color) push('Culoare cremă', color.label, color.price)
   for (const t of config.toppings) {
     const opt = TOPPING_OPTIONS.find((o) => o.id === t)
-    if (opt) lines.push({ label: opt.label, value: opt.price })
+    if (opt) push('Topping', opt.label, opt.price)
   }
 
   const total = lines.reduce((sum, l) => sum + l.value, 0)
@@ -288,6 +302,27 @@ export function formatLei(value: number): string {
 
 export function formatAddOn(value: number): string {
   return `+${value} lei`
+}
+
+// ---------------------------------------------------------------------------
+// Estimare livrare: cea mai devreme dată disponibilă = azi + 2 zile
+// ---------------------------------------------------------------------------
+
+export const EARLIEST_DELIVERY_DAYS = 2
+
+export function getEarliestDeliveryDate(from: Date = new Date()): Date {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate())
+  d.setDate(d.getDate() + EARLIEST_DELIVERY_DAYS)
+  return d
+}
+
+/** Ex.: „14 dec. 2026” */
+export function formatRoDate(date: Date): string {
+  return date.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+export function getEarliestDeliveryLabel(from: Date = new Date()): string {
+  return formatRoDate(getEarliestDeliveryDate(from))
 }
 
 // ---------------------------------------------------------------------------
@@ -334,26 +369,40 @@ export function getCakeMetrics(config: CakeConfig): CakeMetrics {
 }
 
 // ---------------------------------------------------------------------------
-// Secțiune (felia lipsă) — definită în spațiul 2D al formei (planul XY al Shape-ului)
+// Secțiune (felia decupată) — definită în spațiul 2D al formei (planul XY al Shape-ului)
 // ---------------------------------------------------------------------------
 
 export interface CutWedge {
-  /** Unghiul central al penei lipsă (radiani, în spațiul Shape) */
+  /** Unghiul central al penei (radiani, în spațiul Shape). -π/2 = spre +Z, adică spre cameră */
   center: number
-  /** Deschiderea penei lipsă (radiani) */
+  /** Deschiderea penei (radiani) */
   width: number
 }
 
 const deg = (d: number) => (d * Math.PI) / 180
 
+/** Pană frontală de ~58°, centrată spre camera principală (+Z), pentru toate formele. */
+export const CUT_WEDGE_WIDTH = deg(58)
+
 export const CUT_WEDGES: Record<CakeShape, CutWedge> = {
-  // Rotund: lipsesc 55°, rămân 305° (~5.32 rad)
-  round: { center: 0, width: deg(55) },
-  // Pătrat: lipsește un cadran de 90°
-  square: { center: Math.PI / 4, width: deg(90) },
-  // Inimă: lipsește o pană laterală de 60°
-  heart: { center: 0, width: deg(60) },
+  round: { center: -Math.PI / 2, width: CUT_WEDGE_WIDTH },
+  square: { center: -Math.PI / 2, width: CUT_WEDGE_WIDTH },
+  heart: { center: -Math.PI / 2, width: CUT_WEDGE_WIDTH },
 }
 
-/** Direcția (în planul XZ, atan2(z, x)) spre care se deschide felia lipsă, față de cameră */
-export const CUT_FACING_ANGLE = deg(42)
+// ---------------------------------------------------------------------------
+// Animația feliei (CakeModel)
+// ---------------------------------------------------------------------------
+
+/** Pauza înainte de prima redare a animației, la încărcarea paginii */
+export const SLICE_INTRO_DELAY_MS = 350
+/** Durata unei deplasări complete (ieșire sau intrare) */
+export const SLICE_DURATION_S = 1.6
+/** Distanța pe bisectoare, în unități 3D */
+export const SLICE_SLIDE_DISTANCE = 1.35
+/** Ridicarea feliei pe axa Y */
+export const SLICE_LIFT = 0.12
+/** Înclinarea feliei (radiani, ~6°) */
+export const SLICE_TILT = deg(6)
+/** Numărul de firimituri împrăștiate pe farfurie */
+export const CRUMB_COUNT = 32

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Mail, Printer, X } from 'lucide-react'
+import { CalendarDays, Mail, Printer, X } from 'lucide-react'
 import {
   FLAVOR_OPTIONS,
   FROSTING_COLOR_OPTIONS,
@@ -9,6 +9,7 @@ import {
   calculatePrice,
   formatAddOn,
   formatLei,
+  getEarliestDeliveryLabel,
   getSizeOption,
   type CakeConfig,
 } from '../types/cake'
@@ -68,6 +69,7 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
 
   const rows = buildRows(config)
   const price = calculatePrice(config)
+  const delivery = getEarliestDeliveryLabel()
 
   const mailBody = [
     'Bună ziua,',
@@ -76,6 +78,7 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
     '',
     ...rows.map((r) => `• ${r.label}: ${r.value}`),
     `• Preț estimat: ${formatLei(price.total)}`,
+    `• Disponibil cel mai devreme: ${delivery}`,
     '',
     'Mulțumesc!',
   ].join('\n')
@@ -116,6 +119,11 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
         </header>
 
         <div className="flex-1 overflow-y-auto px-6 py-5">
+          <p className="mb-3 flex items-center gap-2 rounded-xl bg-[#EEF2FF] px-4 py-2.5 text-sm font-medium text-royal">
+            <CalendarDays size={16} aria-hidden="true" />
+            Disponibil cel mai devreme: {delivery}
+          </p>
+
           <dl className="divide-y divide-line">
             {rows.map((r) => (
               <div key={r.label} className="grid grid-cols-[120px_1fr] gap-4 py-3 text-sm sm:grid-cols-[150px_1fr]">
@@ -126,10 +134,10 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
           </dl>
 
           <div className="mt-5 rounded-2xl border border-line bg-[#F4F6F9] p-4">
-            <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate2">Detaliere preț</h3>
-            <ul className="space-y-1.5 text-sm">
+            <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate2">Bonul tău</h3>
+            <ul className="divide-y divide-dashed divide-slate-300 text-sm">
               {price.lines.map((l) => (
-                <li key={l.label} className="flex items-center justify-between gap-3 text-ink">
+                <li key={l.label} className="flex items-center justify-between gap-3 py-1.5 text-ink">
                   <span>{l.label}</span>
                   <span className="shrink-0 text-slate2">{formatAddOn(l.value)}</span>
                 </li>
@@ -137,7 +145,7 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
             </ul>
             <div className="mt-4 flex items-center justify-between border-t border-line pt-3">
               <span className="text-sm font-semibold text-ink">Preț estimat</span>
-              <span className="text-xl font-bold text-royal">{formatLei(price.total)}</span>
+              <span className="font-serif text-2xl font-bold text-royal">{formatLei(price.total)}</span>
             </div>
           </div>
         </div>
