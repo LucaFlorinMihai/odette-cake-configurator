@@ -1,0 +1,45 @@
+{
+  "_note": "PREȚURI PROVIZORII (placeholder) — de confirmat cu Odette Confiserie. Aroma se plătește la kg; restul sunt suplimente fixe, în lei.",
+  "flavorPerKg": {
+    "vanilla": 200,
+    "chocolate": 210,
+    "redvelvet": 210,
+    "caramel": 210,
+    "pistachio": 240
+  },
+  "shape": {
+    "round": 0,
+    "square": 0,
+    "heart": 30
+  },
+  "tiers": {
+    "1": 0,
+    "2": 60,
+    "3": 120
+  },
+  "frostingStyle": {
+    "naked": 0,
+    "smooth": 0,
+    "textured": 40
+  },
+  "frostingColor": {
+    "butter": 0,
+    "pink": 0,
+    "blue": 0,
+    "sage": 0,
+    "chocolate": 0,
+    "lavender": 0
+  },
+  "topping": {
+    "drip": 35,
+    "sprinkles": 20,
+    "cherries": 40,
+    "chocolateShards": 35
+  },
+  "_deliveryNote": "Tarife de livrare preluate de pe odette-confiserie.ro (pagina de produs, secțiunea Transport).",
+  "delivery": {
+    "freeOver": 250,
+    "cluj": 15,
+    "outside": 25
+  }
+}

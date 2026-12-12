@@ -602,6 +602,10 @@ interface InstancedProps {
 function Instanced({ geometry, material, matrices, colors }: InstancedProps) {
   const ref = useRef<THREE.InstancedMesh>(null)
 
+  // Când se schimbă geometria sau materialul (ex.: altă culoare de cremă), R3F
+  // reconstruiește InstancedMesh-ul din `args`, iar instanța nouă pornește cu matrice
+  // identitate. De aceea pozițiile se rescriu și la schimbarea lor; altfel fiecare
+  // mărgea ar apărea ca o sferă de rază 1 în centrul tortului.
   useLayoutEffect(() => {
     const mesh = ref.current
     if (!mesh) return
@@ -609,7 +613,8 @@ function Instanced({ geometry, material, matrices, colors }: InstancedProps) {
     if (colors) colors.forEach((c, i) => mesh.setColorAt(i, c))
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-  }, [matrices, colors])
+    mesh.computeBoundingSphere()
+  }, [matrices, colors, geometry, material])
 
   if (matrices.length === 0) return null
   return (

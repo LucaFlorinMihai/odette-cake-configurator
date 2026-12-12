@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
-import { CalendarDays, Mail, Printer, X } from 'lucide-react'
+import { useRef } from 'react'
+import { CalendarDays, Lock, Mail, Printer, X } from 'lucide-react'
+import { useModal } from '../hooks/useModal'
 import {
   FLAVOR_OPTIONS,
   FROSTING_COLOR_OPTIONS,
@@ -7,8 +8,11 @@ import {
   SHAPE_OPTIONS,
   TOPPING_OPTIONS,
   calculatePrice,
-  formatAddOn,
+  formatKg,
   formatLei,
+  formatLineValue,
+  formatServings,
+  getCakeSpecs,
   getEarliestDeliveryLabel,
   getSizeOption,
   type CakeConfig,
@@ -18,11 +22,13 @@ interface SummaryModalProps {
   open: boolean
   config: CakeConfig
   onClose: () => void
+  onCheckout: () => void
 }
 
 function buildRows(config: CakeConfig): { label: string; value: string }[] {
   const shape = SHAPE_OPTIONS.find((o) => o.id === config.shape)
   const size = getSizeOption(config.size)
+  const specs = getCakeSpecs(config)
   const flavor = FLAVOR_OPTIONS.find((o) => o.id === config.flavor)
   const style = FROSTING_STYLE_OPTIONS.find((o) => o.id === config.frostingStyle)
   const color = FROSTING_COLOR_OPTIONS.find((o) => o.id === config.frostingColor)
@@ -32,7 +38,7 @@ function buildRows(config: CakeConfig): { label: string; value: string }[] {
 
   return [
     { label: 'Formă', value: shape?.label ?? '' },
-    { label: 'Dimensiune', value: `${size.label} — Ø ${size.diameterCm} cm · ${size.servings} (${size.weight})` },
+    { label: 'Dimensiune', value: `${size.label} — Ø ${size.diameterCm} cm · ${formatServings(specs)} (~${formatKg(specs.weightKg)})` },
     { label: 'Niveluri', value: config.tiers === 1 ? '1 Nivel' : `${config.tiers} Niveluri` },
     { label: 'Interior (blat & cremă)', value: flavor?.label ?? '' },
     { label: 'Stil îmbrăcare', value: style?.label ?? '' },
@@ -44,26 +50,10 @@ function buildRows(config: CakeConfig): { label: string; value: string }[] {
   ]
 }
 
-export default function SummaryModal({ open, config, onClose }: SummaryModalProps) {
+export default function SummaryModal({ open, config, onClose, onCheckout }: SummaryModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const previouslyFocused = document.activeElement as HTMLElement | null
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    closeRef.current?.focus()
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      document.body.style.overflow = previousOverflow
-      previouslyFocused?.focus?.()
-    }
-  }, [open, onClose])
+  useModal(open, onClose, closeRef)
 
   if (!open) return null
 
@@ -139,7 +129,7 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
               {price.lines.map((l) => (
                 <li key={l.label} className="flex items-center justify-between gap-3 py-1.5 text-ink">
                   <span>{l.label}</span>
-                  <span className="shrink-0 text-slate2">{formatAddOn(l.value)}</span>
+                  <span className="shrink-0 text-slate2">{formatLineValue(l)}</span>
                 </li>
               ))}
             </ul>
@@ -168,11 +158,19 @@ export default function SummaryModal({ open, config, onClose }: SummaryModalProp
           </button>
           <a
             href={mailHref}
-            className="flex items-center justify-center gap-2 whitespace-nowrap rounded-full bg-royal px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-royal-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
+            className="flex items-center justify-center gap-2 whitespace-nowrap rounded-full border border-line bg-white px-6 py-3 text-sm font-semibold text-ink transition-colors hover:border-royal hover:text-royal focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
           >
             <Mail size={16} />
-            Solicită ofertă pe e-mail
+            Cere ofertă pe e-mail
           </a>
+          <button
+            type="button"
+            onClick={onCheckout}
+            className="flex items-center justify-center gap-2 whitespace-nowrap rounded-full bg-royal px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-royal-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-royal focus-visible:ring-offset-2"
+          >
+            <Lock size={16} />
+            Comandă și plătește online
+          </button>
         </footer>
       </div>
     </div>

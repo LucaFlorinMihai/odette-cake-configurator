@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { CalendarDays, Candy, Check, Cherry, ChevronDown, ChevronUp, Droplets, Info, Lock, Sparkles } from 'lucide-react'
+import { CalendarDays, Candy, Check, Cherry, ChevronDown, ChevronUp, Droplets, Info, Lock, RotateCcw, Sparkles } from 'lucide-react'
 import {
   FLAVOR_OPTIONS,
   FROSTING_COLOR_OPTIONS,
@@ -10,10 +10,16 @@ import {
   SIZE_OPTIONS,
   TIER_OPTIONS,
   TOPPING_OPTIONS,
+  basePriceForSize,
   calculatePrice,
   formatAddOn,
+  formatKg,
   formatLei,
+  formatLineValue,
+  formatServings,
+  getCakeSpecs,
   getEarliestDeliveryLabel,
+  isDefaultConfig,
   multiTierAllowed,
   type CakeConfig,
   type CakeShape,
@@ -26,6 +32,8 @@ interface ConfiguratorPanelProps {
   config: CakeConfig
   onChange: (patch: Partial<CakeConfig>) => void
   onOpenSummary: () => void
+  /** Readuce tortul la configurația inițială */
+  onReset: () => void
 }
 
 const STEPS = [
@@ -190,12 +198,18 @@ function Tile({ selected, onClick, disabled, role = 'radio', label, children, cl
   )
 }
 
-function PriceTag({ value, active, activeLabel }: { value: number; active?: boolean; activeLabel?: string }) {
-  return (
-    <span className={`text-xs font-semibold ${active ? 'text-[#1D3587]' : 'text-slate2'}`}>
-      {active && activeLabel ? activeLabel : formatAddOn(value)}
-    </span>
-  )
+interface PriceTagProps {
+  /** Supliment în lei; 0 se afișează „inclus” */
+  value?: number
+  /** Text liber, folosit în locul sumei (ex.: „210 lei/kg”) */
+  text?: string
+  active?: boolean
+  activeLabel?: string
+}
+
+function PriceTag({ value = 0, text, active, activeLabel }: PriceTagProps) {
+  const label = active && activeLabel ? activeLabel : (text ?? (value === 0 ? 'inclus' : formatAddOn(value)))
+  return <span className={`text-xs font-semibold ${active ? 'text-[#1D3587]' : 'text-slate2'}`}>{label}</span>
 }
 
 // ---------------------------------------------------------------------------
@@ -334,7 +348,7 @@ const TOPPING_ICONS: Record<ToppingId, typeof Droplets> = {
 // Panou
 // ---------------------------------------------------------------------------
 
-export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: ConfiguratorPanelProps) {
+export default function ConfiguratorPanel({ config, onChange, onOpenSummary, onReset }: ConfiguratorPanelProps) {
   const allowMultiTier = multiTierAllowed(config.shape)
   const colorDisabled = config.frostingStyle === 'naked'
   const price = calculatePrice(config)
@@ -378,6 +392,7 @@ export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: C
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Dimensiune">
             {SIZE_OPTIONS.map((o) => {
               const selected = config.size === o.id
+              const specs = getCakeSpecs({ ...config, size: o.id })
               return (
                 <Tile key={o.id} label={o.label} selected={selected} onClick={() => onChange({ size: o.id })}>
                   <span className="block text-base font-semibold text-[#111827]">{o.label}</span>
@@ -385,12 +400,11 @@ export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: C
                     Ø {o.diameterCm} cm
                   </span>
                   <span className="mt-1 block text-xs leading-snug text-slate2">
-                    {o.servings}
-                    <br />
-                    {o.weight}
+                    {formatServings(specs)}
+                    <br />~{formatKg(specs.weightKg)}
                   </span>
                   <span className="mt-2 block">
-                    <PriceTag value={o.price} active={selected} />
+                    <PriceTag text={`de la ${formatLei(basePriceForSize(config, o.id))}`} active={selected} />
                   </span>
                 </Tile>
               )
@@ -450,7 +464,7 @@ export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: C
                   <span className="block text-sm font-semibold leading-snug text-[#111827]">{o.label}</span>
                   <span className="mt-1 block text-xs leading-snug text-slate2">{o.description}</span>
                   <span className="mt-1.5 block">
-                    <PriceTag value={o.price} active={selected} />
+                    <PriceTag text={`${o.pricePerKg} lei/kg`} active={selected} />
                   </span>
                 </span>
               </Tile>
@@ -608,7 +622,9 @@ export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: C
                       <span className="text-slate2">{l.group}</span>{' '}
                       <span className="font-medium text-[#111827]">{l.detail}</span>
                     </span>
-                    <span className="shrink-0 tabular-nums text-[#111827]">{formatLei(l.value)}</span>
+                    <span className={`shrink-0 tabular-nums ${l.included ? 'text-slate2' : 'text-[#111827]'}`}>
+                      {formatLineValue(l)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -621,6 +637,15 @@ export default function ConfiguratorPanel({ config, onChange, onOpenSummary }: C
             className="mt-4 w-full rounded-full bg-[#1D3587] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#142663] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D3587] focus-visible:ring-offset-2"
           >
             Vezi rezumatul tortului
+          </button>
+          <button
+            type="button"
+            onClick={onReset}
+            disabled={isDefaultConfig(config)}
+            className="mx-auto mt-2 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-slate2 transition-colors hover:text-[#1D3587] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D3587] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate2"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            Resetează configurația
           </button>
         </div>
       </div>
